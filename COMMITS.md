@@ -9,7 +9,7 @@ A chronological record of development, implementation decisions, modifications a
 - Current Development Phase: Phase 1 – MVP
 - Documentation Format: Conventional Commits
 - Current Branch (at time of generation): `main`
-- Total Documented Commits: 16
+- Total Documented Commits: 17
 
 ## Commit Index
 
@@ -31,6 +31,7 @@ A chronological record of development, implementation decisions, modifications a
 | 014 | 2026-12-19 | `659d09e` | `Merge pull request #1 from Prasoon-Bodke/member3-db` | merge |
 | 015 | 2026-12-19 | `97eb7f7` | `Merge pull request #2 from Prasoon-Bodke/member4-ui` | merge |
 | 016 | 2026-12-19 | `00fe54d` | `feat(injection): implement two-layer prompt-injection scanner and tests` | feat |
+| 017 | 2026-12-20 | `9226348` | `feat(policy): implement SQLGlot validate_sql and tool wrappers` | feat |
 
 ## Detailed Commit History
 
@@ -851,3 +852,68 @@ Delivered the prompt-injection scanning layer required by Member 2's upload pipe
 - Run a live check against Groq's `meta-llama/llama-prompt-guard-2-86m` model with a real `GROQ_API_KEY`.
 - Implement `app/judge.py` and evaluation scripts (Member 1).
 - Integrate `scan_text` with `app/ingest.py` and `POST /upload` (Member 2).
+
+---
+
+### Commit #017 – feat(policy): implement SQLGlot validate_sql and tool wrappers
+
+**Commit Details**
+- Hash: `9226348137af4d56a5b459725d601a3cd2196af00364b31ad471c3454baddb1a` (`9226348`)
+- Date: `2026-12-20 00:36:21 +0530`
+- Author: Shreya Chaudhari `<shreyachau21@gmail.com>`
+- Category: `feat`
+- Message: `feat(policy): implement SQLGlot validate_sql and tool wrappers`
+
+**Objective**
+
+Implement deterministic PostgreSQL AST-based SQL validation in `app/policies.py:validate_sql` using SQLGlot and implement the underlying tool wrappers (`query_db`, `read_file`) in `app/tools.py`, all failing closed.
+
+**Changes Implemented**
+
+- Replaced the temporary `validate_sql` stub in `app/policies.py` with full SQLGlot (`read="postgres"`) validation:
+  - Added constants `ALLOWED_SCHEMAS = {"public"}`, `ALLOWED_FUNCTIONS` (`count`, `sum`, `avg`, `min`, `max`, `round`, `lower`, `upper`, `coalesce`, `length`, `abs`), `MAX_SQL_LIMIT = 100`, `_FORBIDDEN_TOKEN_TYPES`, `_FORBIDDEN_AST_NODES`, and `_ALLOWED_SYNTAX_FUNCS`.
+  - Rejects non-string, empty, or whitespace-only inputs (`INVALID_ARGS`).
+  - Rejects null bytes, dollar-quoted/heredoc tokens (`HEREDOC_STRING`), E/byte-string tokens (`BYTE_STRING`), `RawString`/`ByteString` AST nodes, parse errors, empty parses, and unexpected exceptions (`SQL_PARSE_ERROR`).
+  - Rejects multi-statement inputs and comment-separated semicolon payloads (`SQL_MULTIPLE_STATEMENTS`).
+  - Requires root `exp.Select` and forbids `SetOperation`, `Into`, `Lock`, DML/DDL/transaction/`Returning` nodes anywhere in the AST and non-`Select` CTE bodies (`SQL_NOT_SELECT`).
+  - Walks all `exp.Table` nodes across joins, subqueries, and CTE bodies; ignores unqualified CTE aliases; blocks catalogs, non-`public` schemas, disallowed relations, and table-less `SELECT` queries (`TABLE_NOT_ALLOWED`).
+  - Walks all `exp.Func` nodes; allows only syntax constructs (`And`, `Or`, `Exists`, `Case`, and `If` inside `Case`) and `ALLOWED_FUNCTIONS`; blocks `Anonymous` and dot-qualified calls (`FUNCTION_NOT_ALLOWED`).
+  - Walks all `exp.Limit` and `exp.Fetch` nodes; blocks non-literal-integer, negative, or `> 100` limits (`INVALID_ARGS`).
+- Implemented `app/tools.py`:
+  - `query_db(sql)` forwards `sql` unchanged to `database.run_readonly_query(sql)` without string concatenation.
+  - `read_file(path)` re-checks `policies.resolve_safe_path(path)` (raising `PermissionError` if `None`), reads UTF-8 text, and truncates at `MAX_FILE_CHARS = 20000`.
+- Expanded `tests/test_policies.py`:
+  - Updated `test_query_db_dispatches_to_sql_stub` to `test_rbac_allows_known_roles_for_safe_query`.
+  - Added 20 valid SQL cases, 56 blocked SQL cases, a fail-closed parser-exception test, and 3 `app/tools.py` unit tests.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `app/policies.py`
+- `app/tools.py`
+- `tests/test_policies.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `3 files changed, 333 insertions(+), 11 deletions(-)`.
+- Modules/functions/constants affected: `app.policies` (`ALLOWED_SCHEMAS`, `ALLOWED_FUNCTIONS`, `MAX_SQL_LIMIT`, `_has_forbidden_tokens`, `_is_select_only`, `_validate_sql_tables`, `_validate_sql_functions`, `_validate_sql_limits`, `validate_sql`), `app.tools` (`MAX_FILE_CHARS`, `query_db`, `read_file`), `tests.test_policies`.
+- Technologies/dependencies involved: Python 3.14, SQLGlot `30.41.0` (already pinned in `requirements.txt`; no new dependencies added), pytest.
+
+**Testing**
+- Tests performed: `pytest -v tests/test_policies.py tests/test_smoke.py` (129 collected).
+- Results: `127 passed, 2 skipped, 1 warning in 6.87s`.
+- Skipped: `test_symlink_outside_sandbox_blocked` and `test_symlink_to_disallowed_extension_blocked` (Windows sandbox forbids `os.symlink`; equivalent mocked `Path.resolve` tests passed).
+- Warning: upstream `langchain_core` Pydantic v1 compatibility warning on Python 3.14.
+
+**Development Impact**
+
+Completed deterministic SQL AST security validation and the defense-in-depth tool wrappers required by `app/middleware.py:guarded_call`.
+
+**Next Steps**
+
+- Implement `app/middleware.py` (`guarded_call`, `execute_approved`), `app/ingest.py`, and `app/session_state.py` (Member 2).
+- Complete remaining FastAPI endpoints (`/upload`, `/approvals`, `/approvals/{approval_id}/decision`) and add `tests/test_middleware.py` and `tests/test_api.py`.
+- Note: external commit `b63b192` (`feat(db): complete Member 3 persistence implementation`) predated this commit and remains to be documented separately.

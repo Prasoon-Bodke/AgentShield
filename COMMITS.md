@@ -19,6 +19,7 @@ A chronological record of development, implementation decisions, modifications a
 | 002 | 2026-12-19 | `c226e56` | `chore: repo skeleton` | chore |
 | 003 | 2026-12-19 | `6674e95` | `feat(agent): implement LangGraph Groq agent and unit tests` | feat |
 | 004 | 2026-12-19 | `75674d5` | `feat(db): implement PostgreSQL schema in db/schema.sql` | feat |
+| 005 | 2026-12-19 | `f33d3ca` | `feat(db): add masked customers safe view` | feat |
 
 ## Detailed Commit History
 
@@ -249,3 +250,57 @@ Established the database schema foundation for AgentShield's customer data, synt
 - Configure least-privilege PostgreSQL roles in `db/roles.sql`.
 - Add synthetic seed data in `db/seed.sql`.
 - Implement and test Python database persistence modules (`app/database.py`, `app/audit.py`, `app/approvals.py`, `app/documents.py`).
+
+---
+
+### Commit #005 - feat(db): add masked customers safe view
+
+**Commit Details**
+- Hash: `f33d3cafe826132ed9bc2013bbae33334d96625df3f91ee03fd36b35786cd405` (`f33d3ca`)
+- Date: `2026-12-19 21:09:49 +0530`
+- Author: samikshabhusare99-dotcom
+- Category: `feat`
+- Message: `feat(db): add masked customers safe view`
+
+**Objective**
+
+Implement a safe customer database view for AgentShield.
+
+**Changes Implemented**
+
+- Replaced the TODO stub in `db/views.sql`.
+- Created the idempotent `customers_safe` view using `CREATE OR REPLACE VIEW`.
+- Exposed exactly six columns in order: `id`, `name`, `city`, `balance`, `plan`, `email_masked`.
+- Masked valid email addresses so that e.g. `alice@example.com` becomes `a***@example.com`.
+- Handled malformed or missing emails safely so they return `***`.
+- Ensured the raw `email` column is never exposed.
+- Left role permissions (`GRANT`/`REVOKE`) to `db/roles.sql`.
+- Omitted `security_invoker=true` to preserve default PostgreSQL view-owner permission behavior.
+
+**Files Created**
+- None.
+
+**Files Modified**
+- `db/views.sql`
+
+**Files Deleted/Renamed**
+- None.
+
+**Technical Details**
+- Diff stats: `1 file changed, 23 insertions(+), 1 deletion(-)`.
+- Uses standard PostgreSQL functions (`btrim`, `position`, `length`, `replace`, `left`, `split_part`) with explicit `TEXT` casting for fallback `***`.
+- No new dependencies, credentials, roles, or grants introduced.
+
+**Testing**
+- Static SQL review completed.
+- `git diff --check` passed.
+- Live PostgreSQL/Supabase testing was NOT performed.
+
+**Development Impact**
+
+Established the safe customer data access layer for the AI agent.
+
+**Next Steps**
+- Implement least-privilege database roles in `db/roles.sql`.
+- Add synthetic seed data in `db/seed.sql`.
+- Implement Python persistence modules.

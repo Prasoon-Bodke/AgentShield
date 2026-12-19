@@ -20,6 +20,7 @@ A chronological record of development, implementation decisions, modifications a
 | 003 | 2026-12-19 | `6674e95` | `feat(agent): implement LangGraph Groq agent and unit tests` | feat |
 | 004 | 2026-12-19 | `75674d5` | `feat(db): implement PostgreSQL schema in db/schema.sql` | feat |
 | 005 | 2026-12-19 | `f33d3ca` | `feat(db): add masked customers safe view` | feat |
+| 006 | 2026-12-19 | `7b6dcf6` | `feat(db): configure least-privilege database roles` | feat |
 
 ## Detailed Commit History
 
@@ -304,3 +305,61 @@ Established the safe customer data access layer for the AI agent.
 - Implement least-privilege database roles in `db/roles.sql`.
 - Add synthetic seed data in `db/seed.sql`.
 - Implement Python persistence modules.
+
+---
+
+### Commit #006 - feat(db): configure least-privilege database roles
+
+**Commit Details**
+- Hash: `7b6dcf641181cf32b5ffda49784c6176de0d3ed481e0540e1c19ff695cbca8cb` (`7b6dcf6`)
+- Date: `2026-12-19 22:19:39 +0530`
+- Author: samikshabhusare99-dotcom
+- Category: `feat`
+- Message: `feat(db): configure least-privilege database roles`
+
+**Objective**
+
+Implement least-privilege PostgreSQL roles and permissions for AgentShield.
+
+**Changes Implemented**
+
+- Created idempotent `agent_readonly` and `agent_writer` roles.
+- Configured both as `LOGIN` roles without hardcoded passwords.
+- Applied restrictive role attributes: `NOINHERIT`, `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOREPLICATION`, `NOBYPASSRLS`.
+- Restricted `agent_readonly` to `SELECT` on `customers_safe`.
+- Prevented direct access to `customers` and `secrets`.
+- Configured `agent_writer` with minimum required permissions for `security_events`, `approvals`, and `documents`.
+- Restricted `approvals` `UPDATE` permissions to `status`, `decided_by`, and `decided_at`.
+- Revoked unnecessary `PUBLIC` privileges (and identity sequence access).
+- Added conditional handling for Supabase `anon` and `authenticated` roles.
+- Granted `CONNECT` on the current database.
+
+**Files Created**
+- None.
+
+**Files Modified**
+- `db/roles.sql`
+
+**Files Deleted/Renamed**
+- None.
+
+**Technical Details**
+- Diff stats: `1 file changed, 143 insertions(+), 1 deletion(-)`.
+- PostgreSQL role management and `GRANT`/`REVOKE` statements.
+- Idempotent role creation and privilege configuration.
+- No new dependencies or hardcoded credentials.
+
+**Testing**
+- Static permission review completed.
+- Application permission requirements cross-checked.
+- `git diff --check` passed.
+- Live Supabase/PostgreSQL execution was NOT performed.
+
+**Development Impact**
+
+Established database-level privilege separation between read-only agent access and application persistence operations.
+
+**Next Steps**
+- Implement synthetic seed data in `db/seed.sql`.
+- Implement Python database persistence.
+- Verify role permissions against live Supabase.

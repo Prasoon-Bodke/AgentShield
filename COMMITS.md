@@ -9,7 +9,7 @@ A chronological record of development, implementation decisions, modifications a
 - Current Development Phase: Phase 1 – MVP
 - Documentation Format: Conventional Commits
 - Current Branch (at time of generation): `main`
-- Total Documented Commits: 3
+- Total Documented Commits: 16
 
 ## Commit Index
 
@@ -21,6 +21,16 @@ A chronological record of development, implementation decisions, modifications a
 | 004 | 2026-12-19 | `75674d5` | `feat(db): implement PostgreSQL schema in db/schema.sql` | feat |
 | 005 | 2026-12-19 | `f33d3ca` | `feat(db): add masked customers safe view` | feat |
 | 006 | 2026-12-19 | `7b6dcf6` | `feat(db): configure least-privilege database roles` | feat |
+| 007 | 2026-12-19 | `a8af09c` | `docs(repo): add AGENTS.md, AGENT.md, and COMMITS.md commit documentation system` | docs |
+| 008 | 2026-12-19 | `bf7fd71` | `Implement initial backend and security policies` | feat |
+| 009 | 2026-12-19 | `3fa903f` | `docs: document Member 3 database schema milestone` | docs |
+| 010 | 2026-12-19 | `f61a302` | `docs: document safe customer view milestone` | docs |
+| 011 | 2026-12-19 | `a1bff23` | `docs(readme): complete Phase 1 README documentation` | docs |
+| 012 | 2026-12-19 | `8c0a126` | `feat(ui): add Gradio chat and security events dashboard` | feat |
+| 013 | 2026-12-19 | `51da9fd` | `feat(db): implement database and audit persistence` | feat |
+| 014 | 2026-12-19 | `659d09e` | `Merge pull request #1 from Prasoon-Bodke/member3-db` | merge |
+| 015 | 2026-12-19 | `97eb7f7` | `Merge pull request #2 from Prasoon-Bodke/member4-ui` | merge |
+| 016 | 2026-12-19 | `00fe54d` | `feat(injection): implement two-layer prompt-injection scanner and tests` | feat |
 
 ## Detailed Commit History
 
@@ -363,3 +373,481 @@ Established database-level privilege separation between read-only agent access a
 - Implement synthetic seed data in `db/seed.sql`.
 - Implement Python database persistence.
 - Verify role permissions against live Supabase.
+
+---
+
+### Commit #007 – docs(repo): add AGENTS.md, AGENT.md, and COMMITS.md commit documentation system
+
+**Commit Details**
+- Hash: `a8af09c67238ccfa82955eae58aa70d74b74fee609eade2c68369b7d34e5628f` (`a8af09c`)
+- Date: `2026-12-19 17:04:38 +0530`
+- Author: Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- Category: `docs`
+- Message: `docs(repo): add AGENTS.md, AGENT.md, and COMMITS.md commit documentation system`
+
+**Objective**
+
+Establish repository operating rules for AI coding agents and introduce the append-only `COMMITS.md` commit history log.
+
+**Changes Implemented**
+
+- Created `AGENT.md` (98 lines) and `AGENTS.md` (75 lines) documenting repository ownership, fail-closed security, secrets handling, testing, and mandatory commit documentation rules.
+- Created `COMMITS.md` (191 lines) documenting initial commits `#001` through `#003`.
+
+**Files Created**
+- `AGENT.md`
+- `AGENTS.md`
+- `COMMITS.md`
+
+**Files Modified**
+- None
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `3 files changed, 364 insertions(+)`.
+- Documentation-only commit; no code, dependencies, or modules modified.
+
+**Testing**
+- Tests performed: Not applicable (documentation only).
+- Results: Not applicable.
+
+**Development Impact**
+
+Standardized AI agent engineering rules and chronological commit tracking across the team.
+
+**Next Steps**
+
+Continue parallel development across Member 1–4 branches while appending all subsequent commits to `COMMITS.md`.
+
+---
+
+### Commit #008 – Implement initial backend and security policies
+
+**Commit Details**
+- Hash: `bf7fd71e1a423db40b35e9cee17fc62bb3fb4bced02e381e525af87f4005469a` (`bf7fd71`)
+- Date: `2026-12-19 18:54:10 +0530`
+- Author: Shreya Chaudhari `<shreyachau21@gmail.com>`
+- Category: `feat`
+- Message: `Implement initial backend and security policies`
+
+**Objective**
+
+Implement initial FastAPI gateway endpoints, request/response schemas, policy checks, policy unit tests, and synthetic sandbox documents (Member 2 track).
+
+**Changes Implemented**
+
+- Updated `app/main.py` (`81` lines changed), `app/policies.py` (`105` lines changed), and `app/schemas.py` (`47` lines changed).
+- Added unit tests in `tests/test_policies.py` (`242` lines changed).
+- Created synthetic sandbox documents under `workspace/documents/`: `faq.md`, `notes.txt`, and `sample_policy.txt`.
+
+**Files Created**
+- `workspace/documents/faq.md`
+- `workspace/documents/notes.txt`
+- `workspace/documents/sample_policy.txt`
+
+**Files Modified**
+- `app/main.py`
+- `app/policies.py`
+- `app/schemas.py`
+- `tests/test_policies.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `7 files changed, 500 insertions(+), 26 deletions(-)`.
+- Modules affected: `app.main`, `app.policies`, `app.schemas`, `tests.test_policies`.
+- Technologies/dependencies involved: FastAPI, Pydantic v2, pytest.
+
+**Testing**
+- Tests performed: Not recorded in this backfill entry (commit predates this session).
+- Results: Not recorded here.
+
+**Development Impact**
+
+Introduced initial policy enforcement, backend API scaffolding, and sandbox document fixtures for testing.
+
+**Next Steps**
+
+Complete middleware interception (`app/middleware.py`), tool execution (`app/tools.py`), and end-to-end API tests.
+
+---
+
+### Commit #009 – docs: document Member 3 database schema milestone
+
+**Commit Details**
+- Hash: `3fa903fd6f23cd5d675101712a28e195a53140082d506f85ff70fbfb3c8e49fd` (`3fa903f`)
+- Date: `2026-12-19 21:06:39 +0530`
+- Author: samikshabhusare99-dotcom `<samikshabhusare99@gmail.com>`
+- Category: `docs`
+- Message: `docs: document Member 3 database schema milestone`
+
+**Objective**
+
+Append documentation for commit `#004` (`75674d5`, `db/schema.sql`) to `COMMITS.md`.
+
+**Changes Implemented**
+
+- Appended the Member 3 PostgreSQL schema milestone entry (`#004`) to `COMMITS.md`.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `COMMITS.md`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `1 file changed, 60 insertions(+)`.
+- Documentation-only commit.
+
+**Testing**
+- Tests performed: Not applicable (documentation only).
+- Results: Not applicable.
+
+**Development Impact**
+
+Kept `COMMITS.md` synchronized with the `db/schema.sql` commit on the Member 3 branch.
+
+**Next Steps**
+
+Document subsequent Member 3 database milestones as they are committed.
+
+---
+
+### Commit #010 – docs: document safe customer view milestone
+
+**Commit Details**
+- Hash: `f61a302e6b6a9f8b57827ed25d3cee24e7c5e246a45dc81207db0d35bcf8233e` (`f61a302`)
+- Date: `2026-12-19 22:10:50 +0530`
+- Author: samikshabhusare99-dotcom `<samikshabhusare99@gmail.com>`
+- Category: `docs`
+- Message: `docs: document safe customer view milestone`
+
+**Objective**
+
+Append documentation for commit `#005` (`f33d3ca`, `db/views.sql`) to `COMMITS.md`.
+
+**Changes Implemented**
+
+- Appended the masked `customers_safe` view milestone entry (`#005`) to `COMMITS.md`.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `COMMITS.md`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `1 file changed, 55 insertions(+)`.
+- Documentation-only commit.
+
+**Testing**
+- Tests performed: Not applicable (documentation only).
+- Results: Not applicable.
+
+**Development Impact**
+
+Kept `COMMITS.md` synchronized with the `db/views.sql` commit on the Member 3 branch.
+
+**Next Steps**
+
+Configure least-privilege roles in `db/roles.sql` and document the milestone.
+
+---
+
+### Commit #011 – docs(readme): complete Phase 1 README documentation
+
+**Commit Details**
+- Hash: `a1bff235834050767e7d65d39038fbb178586fb8d13b2787a2db2ec004a4d786` (`a1bff23`)
+- Date: `2026-12-19 22:50:26 +0530`
+- Author: Tanuja `<tanujaukande0@gmail.com>`
+- Category: `docs`
+- Message: `docs(readme): complete Phase 1 README documentation`
+
+**Objective**
+
+Complete the Phase 1 project documentation in `README.md`.
+
+**Changes Implemented**
+
+- Expanded `README.md` with Phase 1 project documentation (`79 insertions(+), 3 deletions(-)`).
+
+**Files Created**
+- None
+
+**Files Modified**
+- `README.md`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `1 file changed, 79 insertions(+), 3 deletions(-)`.
+- Documentation-only commit; no code or dependencies changed.
+
+**Testing**
+- Tests performed: Not applicable (documentation only).
+- Results: Not applicable.
+
+**Development Impact**
+
+Improved onboarding and Phase 1 usage clarity for contributors and evaluators.
+
+**Next Steps**
+
+Integrate the Gradio dashboard UI on the Member 4 branch.
+
+---
+
+### Commit #012 – feat(ui): add Gradio chat and security events dashboard
+
+**Commit Details**
+- Hash: `8c0a126036d7f7748f966ec6ddd85c3e51566dc731d6d3a76d0d37e8ad17a571` (`8c0a126`)
+- Date: `2026-12-19 22:52:43 +0530`
+- Author: Tanuja `<tanujaukande0@gmail.com>`
+- Category: `feat`
+- Message: `feat(ui): add Gradio chat and security events dashboard`
+
+**Objective**
+
+Implement the Gradio chat and security events dashboard UI along with unit tests (Member 4 track).
+
+**Changes Implemented**
+
+- Replaced the placeholder in `ui/dashboard.py` with the Gradio dashboard implementation (`516` lines changed).
+- Added dashboard unit tests in `tests/test_dashboard.py` (`306` lines).
+
+**Files Created**
+- `tests/test_dashboard.py`
+
+**Files Modified**
+- `ui/dashboard.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `2 files changed, 821 insertions(+), 1 deletion(-)`.
+- Modules affected: `ui.dashboard`, `tests.test_dashboard`.
+- Technologies/dependencies involved: Gradio, pytest.
+
+**Testing**
+- Tests performed: Not recorded in this backfill entry (commit predates this session).
+- Results: Not recorded here.
+
+**Development Impact**
+
+Provided the interactive Gradio UI for chat interaction and inspecting security events.
+
+**Next Steps**
+
+Connect the dashboard to live FastAPI backend endpoints once Member 2 merges the gateway.
+
+---
+
+### Commit #013 – feat(db): implement database and audit persistence
+
+**Commit Details**
+- Hash: `51da9fdae8d7793de98b7d3f514caa29da17f9fbc4562b7144b333dd11bff471` (`51da9fd`)
+- Date: `2026-12-19 22:52:55 +0530`
+- Author: samikshabhusare99-dotcom `<samikshabhusare99@gmail.com>`
+- Category: `feat`
+- Message: `feat(db): implement database and audit persistence`
+
+**Objective**
+
+Implement PostgreSQL database query execution, audit event persistence, and synthetic seed data (Member 3 track).
+
+**Changes Implemented**
+
+- Implemented database persistence logic in `app/database.py` (`254` lines changed).
+- Implemented audit event persistence in `app/audit.py` (`406` lines changed).
+- Populated synthetic seed data in `db/seed.sql` (`47` lines changed).
+- Appended commit `#006` (`7b6dcf6`) documentation to `COMMITS.md` (`59` lines added).
+
+**Files Created**
+- None
+
+**Files Modified**
+- `COMMITS.md`
+- `app/audit.py`
+- `app/database.py`
+- `db/seed.sql`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `4 files changed, 737 insertions(+), 29 deletions(-)`.
+- Modules affected: `app.database`, `app.audit`, `db/seed.sql`.
+- Technologies/dependencies involved: PostgreSQL, `psycopg`.
+
+**Testing**
+- Tests performed: Not recorded in this backfill entry (commit predates this session).
+- Results: Not recorded here.
+
+**Development Impact**
+
+Completed the core database access, audit logging, and synthetic seeding layers for Member 3.
+
+**Next Steps**
+
+Complete `app/approvals.py`, `app/documents.py`, and live PostgreSQL verification.
+
+---
+
+### Commit #014 – Merge pull request #1 from Prasoon-Bodke/member3-db
+
+**Commit Details**
+- Hash: `659d09eb28043f922f523d19a36e9daa12df499f7c3f887a30f77ab8889212fc` (`659d09e`)
+- Date: `2026-12-19 22:54:51 +0530`
+- Author: Prasoon Bodke `<prasoonbodke007@gmail.com>`
+- Category: `merge`
+- Message: `Merge pull request #1 from Prasoon-Bodke/member3-db`
+
+**Objective**
+
+Merge the Member 3 database and persistence branch (`member3-db`) into `main`.
+
+**Changes Implemented**
+
+- Merged commits from `member3-db` (`db/schema.sql`, `db/views.sql`, `db/roles.sql`, `db/seed.sql`, `app/database.py`, `app/audit.py`, and `COMMITS.md` updates) into `main`.
+
+**Files Created**
+- None (via merge).
+
+**Files Modified**
+- `COMMITS.md`
+- `app/audit.py`
+- `app/database.py`
+- `db/roles.sql`
+- `db/schema.sql`
+- `db/seed.sql`
+- `db/views.sql`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats against first parent: `7 files changed, 1128 insertions(+), 32 deletions(-)`.
+- GitHub pull request merge commit (`PR #1`).
+
+**Testing**
+- Tests performed: Not recorded in this backfill entry.
+- Results: Not recorded here.
+
+**Development Impact**
+
+Integrated Member 3's PostgreSQL schema, masked view, least-privilege roles, seed data, and database/audit modules into `main`.
+
+**Next Steps**
+
+Merge remaining team branches and run integrated end-to-end tests.
+
+---
+
+### Commit #015 – Merge pull request #2 from Prasoon-Bodke/member4-ui
+
+**Commit Details**
+- Hash: `97eb7f77d7bffcb971f76ab0405d8140f7785be20029c6d64380a4ff70c0faa5` (`97eb7f7`)
+- Date: `2026-12-19 22:56:53 +0530`
+- Author: Prasoon Bodke `<prasoonbodke007@gmail.com>`
+- Category: `merge`
+- Message: `Merge pull request #2 from Prasoon-Bodke/member4-ui`
+
+**Objective**
+
+Merge the Member 4 UI branch (`member4-ui`) into `main`.
+
+**Changes Implemented**
+
+- Merged commits from `member4-ui` (`ui/dashboard.py` and `tests/test_dashboard.py`) into `main`.
+
+**Files Created**
+- `tests/test_dashboard.py` (merged into `main`).
+
+**Files Modified**
+- `ui/dashboard.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats against first parent: `2 files changed, 821 insertions(+), 1 deletion(-)`.
+- GitHub pull request merge commit (`PR #2`).
+
+**Testing**
+- Tests performed: Not recorded in this backfill entry.
+- Results: Not recorded here.
+
+**Development Impact**
+
+Integrated the Gradio chat and security events dashboard and its unit tests into `main`.
+
+**Next Steps**
+
+Implement and merge AI injection/judge modules (Member 1) and middleware/tools (Member 2).
+
+---
+
+### Commit #016 – feat(injection): implement two-layer prompt-injection scanner and tests
+
+**Commit Details**
+- Hash: `00fe54d56c48ac5b98c3976bd81f85fd62c376deced409ed0d771c549e9cb07d` (`00fe54d`)
+- Date: `2026-12-19 23:06:56 +0530`
+- Author: Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- Category: `feat`
+- Message: `feat(injection): implement two-layer prompt-injection scanner and tests`
+
+**Objective**
+
+Implement `app/injection.py:scan_text(text) -> ScanResult` with a heuristic layer, Groq-hosted Llama Prompt Guard 2 model layer, chunking, named thresholds, and fail-closed error handling, plus unit tests in `tests/test_ai.py`.
+
+**Changes Implemented**
+
+- Replaced the placeholder in `app/injection.py` with a two-layer scanner:
+  - **Heuristic layer:** Regex/pattern rules for instruction overrides (English, Spanish, French, German, Portuguese), politely phrased overrides, destructive/privileged SQL requests, credential/traversal file reads, exfiltration wording, fake system/tool message delimiters, zero-width/invisible Unicode characters, and long base64 blobs near instruction keywords.
+  - **Model layer:** Uses Groq's hosted **`meta-llama/llama-prompt-guard-2-86m`** classifier via `chat.completions.create` (overrideable via `PROMPT_GUARD_MODEL`), avoiding any heavy local `torch`/`transformers` install. Gracefully skips the model layer when `GROQ_API_KEY` is unset.
+- Added named constants: `INJECTION_THRESHOLD = 0.85`, `SUSPICIOUS_THRESHOLD = 0.50`, `CHUNK_SIZE = 1500`, `CHUNK_OVERLAP = 200`, `MAX_CHUNKS = 40`.
+- Implemented overlapping chunking capped at `40` chunks, returning the highest score across chunks.
+- Ensured `scan_text` never raises and fails closed to `ScanResult(label="SUSPICIOUS", score=0.50, reason="SCANNER_ERROR")` on non-string input, heuristic exceptions, or model errors (unless heuristics already reached `INJECTION`).
+- Formatted reasons as a single sentence stating which layer fired and why.
+- Added 19 new unit tests in `tests/test_ai.py`: named constants, 8 malicious samples, 6 benign false-positive checks, base64-near-instruction check, 40-chunk cap and max-score check, mocked Groq client check, and fail-closed error handling checks.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `app/injection.py`
+- `tests/test_ai.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `2 files changed, 543 insertions(+), 4 deletions(-)`.
+- Key constants/classes/functions in `app/injection.py`: `INJECTION_THRESHOLD`, `SUSPICIOUS_THRESHOLD`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, `MAX_CHUNKS`, `DEFAULT_GUARD_MODEL`, `ScanResult`, `_label_for_score`, `_chunk_text`, `_has_suspicious_base64`, `_heuristic_scan_chunk`, `_parse_model_score`, `_build_groq_client`, `_model_scan_chunk`, `_format_reason`, `scan_text`.
+- Dependencies used: `groq` (already in `requirements.txt`; no new dependencies added).
+
+**Testing**
+- Tests performed: `.venv\Scripts\python.exe -m pytest tests/test_ai.py -v` (30 tests total: 11 existing `app/agent.py` tests + 19 new `app/injection.py` tests).
+- Results: `30 passed in 8.83s`.
+- Untested areas: Live call to Groq's `meta-llama/llama-prompt-guard-2-86m` endpoint (no `GROQ_API_KEY` set in this environment; model client path was verified via mocks).
+
+**Development Impact**
+
+Delivered the prompt-injection scanning layer required by Member 2's upload pipeline and Member 1's evaluation suite with zero new dependencies.
+
+**Next Steps**
+
+- Run a live check against Groq's `meta-llama/llama-prompt-guard-2-86m` model with a real `GROQ_API_KEY`.
+- Implement `app/judge.py` and evaluation scripts (Member 1).
+- Integrate `scan_text` with `app/ingest.py` and `POST /upload` (Member 2).

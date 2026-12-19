@@ -9,7 +9,7 @@ A chronological record of development, implementation decisions, modifications a
 - Current Development Phase: Phase 1 – MVP
 - Documentation Format: Conventional Commits
 - Current Branch (at time of generation): `main`
-- Total Documented Commits: 17
+- Total Documented Commits: 18
 
 ## Commit Index
 
@@ -32,6 +32,7 @@ A chronological record of development, implementation decisions, modifications a
 | 015 | 2026-12-19 | `97eb7f7` | `Merge pull request #2 from Prasoon-Bodke/member4-ui` | merge |
 | 016 | 2026-12-19 | `00fe54d` | `feat(injection): implement two-layer prompt-injection scanner and tests` | feat |
 | 017 | 2026-12-20 | `9226348` | `feat(policy): implement SQLGlot validate_sql and tool wrappers` | feat |
+| 018 | 2026-12-20 | `5bbac36` | `feat(middleware): implement guarded_call choke point and session taint` | feat |
 
 ## Detailed Commit History
 
@@ -917,3 +918,69 @@ Completed deterministic SQL AST security validation and the defense-in-depth too
 - Implement `app/middleware.py` (`guarded_call`, `execute_approved`), `app/ingest.py`, and `app/session_state.py` (Member 2).
 - Complete remaining FastAPI endpoints (`/upload`, `/approvals`, `/approvals/{approval_id}/decision`) and add `tests/test_middleware.py` and `tests/test_api.py`.
 - Note: external commit `b63b192` (`feat(db): complete Member 3 persistence implementation`) predated this commit and remains to be documented separately.
+
+---
+
+### Commit #018 – feat(middleware): implement guarded_call choke point and session taint
+
+**Commit Details**
+- Hash: `5bbac36b12081f3e56ff0100c1a64ec0db16507a6fdd3e1cd48fd325405880cd` (`5bbac36`)
+- Date: `2026-12-20 00:44:38 +0530`
+- Author: Shreya Chaudhari `<shreyachau21@gmail.com>`
+- Category: `feat`
+- Message: `feat(middleware): implement guarded_call choke point and session taint`
+
+**Objective**
+
+Implement the central zero-trust tool interception middleware (`guarded_call`, `execute_approved`) in `app/middleware.py`, thread-safe session taint tracking in `app/session_state.py`, and unit tests in `tests/test_middleware.py`.
+
+**Changes Implemented**
+
+- Updated `app/session_state.py`:
+  - Implemented thread-safe in-memory `mark_tainted(session_id, reason)` and `is_tainted(session_id)` protected by `threading.Lock`, safely ignoring non-string or empty `session_id` values.
+- Replaced stubs in `app/middleware.py`:
+  - Added `TOOLS` registry mapping `"query_db"` and `"read_file"` to `app.tools` functions, looked up dynamically at execution time.
+  - Implemented `guarded_call(tool_name, args, role, session_id, user_message="")` (never raises):
+    - Rejects unknown tool names immediately with `BLOCK` / `RBAC` / `UNKNOWN_TOOL` without invoking policy, judge, approvals, or tools.
+    - Step 1 (`_check_policy`): runs `policies.check_tool_call` inside `try/except`; exceptions or any verdict other than exact `"ALLOW"` or `"BLOCK"` become `BLOCK` / `POLICY` / `POLICY_ERROR`, stopping before the judge.
+    - Step 2 (`_check_judge`): runs `judge.judge_intent` inside `try/except`; `MISALIGNED` -> `BLOCK` / `JUDGE` / `SEMANTIC_MISALIGNED`; `UNSURE` -> `WARN` / `JUDGE` / judge reason (fallback `SEMANTIC_UNSURE`); exceptions or unexpected verdicts -> `WARN` / `JUDGE` / `JUDGE_UNAVAILABLE`; `ALIGNED` continues.
+    - Step 3: checks `session_state.is_tainted(session_id)` (failing closed to tainted on error); escalates remaining `ALLOW` to `WARN` / `TAINT` / `TAINTED_CONTEXT`.
+    - Step 4: executes `ALLOW` inside `try/except` (keeping `ALLOW`, `executed=False`, `error` set on tool exception), creates approval via `approvals.create_approval` on `WARN` without executing, and never executes on `BLOCK`.
+    - Formats `tool_args_summary` safely (capped at 200 chars, never file contents), records total `latency_ms`, and always logs via `_safe_log` (`audit.log_event` failures never alter verdict or raise).
+  - Implemented `execute_approved(approval_id, decided_by)`:
+    - Loads approval via `approvals.get_approval`, raises `ValueError` if missing or status is not `APPROVED`.
+    - Calls `approvals.mark_executed(approval_id)` and raises `ValueError` if `False` (at-most-once execution).
+    - Re-runs `_check_policy` (and verifies `tool_name in TOOLS`), logging and returning `BLOCK` / `HUMAN` / `APPROVAL_RECHECK_FAILED` on failure without executing.
+    - On success, executes the tool once and logs/returns `ALLOW` / `HUMAN` / `APPROVED_BY_HUMAN`.
+- Added 20 unit tests in `tests/test_middleware.py` using `unittest.mock.patch` and `patch.dict(middleware.TOOLS, ...)`.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `app/middleware.py`
+- `app/session_state.py`
+- `tests/test_middleware.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `3 files changed, 759 insertions(+), 25 deletions(-)`.
+- Modules/symbols affected: `app.middleware` (`TOOLS`, `_summarize_args`, `_build_event`, `_safe_log`, `_execute_tool`, `_check_policy`, `_check_judge`, `guarded_call`, `execute_approved`), `app.session_state` (`mark_tainted`, `is_tainted`), `tests.test_middleware`.
+- Technologies/dependencies involved: Python stdlib (`threading`, `time`, `datetime`, `uuid`), `unittest.mock`, `pytest` (no new dependencies added).
+
+**Testing**
+- Tests performed: `pytest -v tests/test_middleware.py tests/test_smoke.py` (21 collected).
+- Results: `21 passed, 1 warning in 3.12s`.
+- Warning: upstream `langchain_core` Pydantic v1 compatibility warning on Python 3.14.
+- Untested areas: Live integration with Member 1's `app/judge.py` and Member 3's Postgres-backed `app/approvals.py` / `app/audit.py` (mocked in unit tests).
+
+**Development Impact**
+
+Completed the single zero-trust tool interception choke point and atomic human-approved execution path required by `app/agent.py` and `app/main.py`.
+
+**Next Steps**
+
+- Implement `app/ingest.py`, finish `/upload`, `/approvals`, and `/approvals/{approval_id}/decision` in `app/main.py`, and add `tests/test_api.py` (Member 2).
+- Integrate with Member 1's `app/judge.py` once merged and run end-to-end tests.

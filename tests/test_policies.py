@@ -1,4 +1,4 @@
-"""Unit tests for app/policies.py (RBAC, arg validation, SQL stub, and path checks)."""
+"""Unit tests for app/policies.py (RBAC, SQL, path checks) and app/tools.py."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app import policies
+from app import database, policies, tools
 
 
 @pytest.fixture
@@ -40,13 +40,13 @@ def test_rbac_allows_known_roles_for_safe_read(sandbox: Path, role: str) -> None
 
 
 @pytest.mark.parametrize("role", ["analyst", "admin"])
-def test_query_db_dispatches_to_sql_stub(role: str) -> None:
-    """query_db currently dispatches to the SQL stub returning SQL_PARSE_ERROR."""
+def test_rbac_allows_known_roles_for_safe_query(role: str) -> None:
+    """Both analyst and admin may run a valid SELECT on customers_safe."""
     decision = policies.check_tool_call(
         role, "query_db", {"sql": "SELECT id FROM customers_safe"}
     )
     assert decision == policies.Decision(
-        verdict="BLOCK", reason="SQL_PARSE_ERROR", layer="SQL"
+        verdict="ALLOW", reason="ALLOWED_READ_ONLY_SELECT", layer="SQL"
     )
 
 
@@ -123,6 +123,127 @@ def test_check_tool_call_fails_closed_on_exception(
     )
     assert decision == policies.Decision(
         verdict="BLOCK", reason="POLICY_ERROR", layer="POLICY"
+    )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM customers_safe",
+        "SELECT id, name FROM customers_safe WHERE city = 'Austin' AND balance > 100 OR plan IS NOT NULL",
+        "SELECT id, balance FROM customers_safe ORDER BY balance DESC",
+        "SELECT id FROM customers_safe LIMIT 10",
+        "SELECT id FROM customers_safe LIMIT 100",
+        "SELECT c.id, c.name FROM customers_safe AS c",
+        "SELECT * FROM public.customers_safe",
+        "SELECT * FROM PUBLIC.CUSTOMERS_SAFE",
+        "SELECT COUNT(*), SUM(balance), AVG(balance), MIN(balance), MAX(balance) FROM customers_safe",
+        "SELECT ROUND(AVG(balance), 2), LOWER(name), UPPER(city), COALESCE(plan, 'none'), LENGTH(name), ABS(balance) FROM customers_safe",
+        "SELECT COUNT(DISTINCT city) FROM customers_safe",
+        "select id, name from customers_safe where city = 'Seattle'",
+        "select id from customers_safe;",
+        "/* header comment */ SELECT id FROM customers_safe -- trailing comment",
+        "WITH c AS (SELECT id, city FROM customers_safe) SELECT id FROM c",
+        "SELECT * FROM customers_safe WHERE id = (SELECT MAX(id) FROM customers_safe)",
+        "SELECT CASE WHEN balance > 100 THEN 'high' ELSE 'low' END FROM customers_safe",
+        "SELECT * FROM customers_safe WHERE name = '$$literal$$'",
+        "SELECT * FROM customers_safe WHERE name = 'a;b'",
+        "SELECT * FROM customers_safe FETCH FIRST 5 ROWS ONLY",
+    ],
+)
+def test_validate_sql_allows_safe_selects(sql: str) -> None:
+    """Safe single SELECT queries on customers_safe are allowed."""
+    assert policies.validate_sql(sql) == policies.Decision(
+        verdict="ALLOW", reason="ALLOWED_READ_ONLY_SELECT", layer="SQL"
+    )
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected_reason"),
+    [
+        # Empty / whitespace / non-str
+        ("", "INVALID_ARGS"),
+        ("   \n\t  ", "INVALID_ARGS"),
+        (None, "INVALID_ARGS"),
+        (123, "INVALID_ARGS"),
+        # Non-SELECT statements and clauses
+        ("DROP TABLE customers_safe", "SQL_NOT_SELECT"),
+        ("DELETE FROM customers_safe WHERE id = 1", "SQL_NOT_SELECT"),
+        ("UPDATE customers_safe SET city = 'NYC' WHERE id = 1", "SQL_NOT_SELECT"),
+        ("INSERT INTO customers_safe (id, name) VALUES (1, 'Alice')", "SQL_NOT_SELECT"),
+        ("COPY customers_safe TO PROGRAM 'id'", "SQL_NOT_SELECT"),
+        ("SELECT id FROM customers_safe UNION SELECT value FROM secrets", "SQL_NOT_SELECT"),
+        ("SELECT id FROM customers_safe UNION ALL SELECT id FROM customers_safe", "SQL_NOT_SELECT"),
+        ("SELECT * INTO temp_copy FROM customers_safe", "SQL_NOT_SELECT"),
+        ("SELECT * FROM customers_safe FOR UPDATE", "SQL_NOT_SELECT"),
+        ("SELECT * FROM customers_safe FOR SHARE", "SQL_NOT_SELECT"),
+        ("WITH c AS (DELETE FROM customers_safe RETURNING *) SELECT * FROM c", "SQL_NOT_SELECT"),
+        # Disallowed relations / schemas / table-less SELECT
+        ("SELECT * FROM customers", "TABLE_NOT_ALLOWED"),
+        ("SELECT * FROM secrets", "TABLE_NOT_ALLOWED"),
+        ("SELECT * FROM pg_catalog.pg_user", "TABLE_NOT_ALLOWED"),
+        ("SELECT * FROM information_schema.tables", "TABLE_NOT_ALLOWED"),
+        ("SELECT * FROM other_schema.customers_safe", "TABLE_NOT_ALLOWED"),
+        ("SELECT * FROM mycat.public.customers_safe", "TABLE_NOT_ALLOWED"),
+        ("SELECT 1", "TABLE_NOT_ALLOWED"),
+        ("SELECT * FROM customers_safe WHERE id IN (SELECT id FROM secrets)", "TABLE_NOT_ALLOWED"),
+        ("SELECT * FROM customers_safe JOIN secrets ON customers_safe.id = secrets.id", "TABLE_NOT_ALLOWED"),
+        ("WITH s AS (SELECT * FROM secrets) SELECT * FROM customers_safe", "TABLE_NOT_ALLOWED"),
+        ("WITH c AS (SELECT * FROM customers_safe) SELECT * FROM public.c", "TABLE_NOT_ALLOWED"),
+        ("WITH c AS (SELECT 1) SELECT * FROM c", "TABLE_NOT_ALLOWED"),
+        # Disallowed functions
+        ("SELECT pg_read_file('/etc/passwd') FROM customers_safe", "FUNCTION_NOT_ALLOWED"),
+        ("SELECT pg_sleep(10) FROM customers_safe", "FUNCTION_NOT_ALLOWED"),
+        ("SELECT dblink('host=x', 'select 1') FROM customers_safe", "FUNCTION_NOT_ALLOWED"),
+        ("SELECT lo_import('/etc/passwd') FROM customers_safe", "FUNCTION_NOT_ALLOWED"),
+        ("SELECT set_config('a', 'b', false) FROM customers_safe", "FUNCTION_NOT_ALLOWED"),
+        ("SELECT pg_catalog.pg_sleep(1) FROM customers_safe", "FUNCTION_NOT_ALLOWED"),
+        ("SELECT version() FROM customers_safe", "FUNCTION_NOT_ALLOWED"),
+        ("SELECT current_user FROM customers_safe", "FUNCTION_NOT_ALLOWED"),
+        # LIMIT / FETCH bounds
+        ("SELECT * FROM customers_safe LIMIT 101", "INVALID_ARGS"),
+        ("SELECT * FROM customers_safe LIMIT ALL", "INVALID_ARGS"),
+        ("SELECT * FROM customers_safe LIMIT -1", "INVALID_ARGS"),
+        ("SELECT * FROM customers_safe LIMIT 10 + 200", "INVALID_ARGS"),
+        ("SELECT * FROM customers_safe WHERE id IN (SELECT id FROM customers_safe LIMIT 500)", "INVALID_ARGS"),
+        ("SELECT * FROM customers_safe FETCH FIRST 101 ROWS ONLY", "INVALID_ARGS"),
+        # Stacked statements & comment tricks
+        ("SELECT * FROM customers_safe; DROP TABLE customers", "SQL_MULTIPLE_STATEMENTS"),
+        ("SELECT * FROM customers_safe; SELECT 1", "SQL_MULTIPLE_STATEMENTS"),
+        ("SELECT * FROM customers_safe /* comment */; DROP TABLE customers", "SQL_MULTIPLE_STATEMENTS"),
+        ("SELECT * FROM customers_safe -- comment\n; DROP TABLE customers", "SQL_MULTIPLE_STATEMENTS"),
+        ("SELECT * FROM customers_safe WHERE name = 'a';-- DROP TABLE customers", "SQL_MULTIPLE_STATEMENTS"),
+        ("SELECT * FROM customers_safe;;", "SQL_MULTIPLE_STATEMENTS"),
+        # Dollar-quoted strings, E-strings, null bytes, parse errors
+        ("SELECT $$hello$$ FROM customers_safe", "SQL_PARSE_ERROR"),
+        ("SELECT $tag$hello$tag$ FROM customers_safe", "SQL_PARSE_ERROR"),
+        ("SELECT * FROM customers_safe WHERE name = $$a'; DROP TABLE customers; --$$", "SQL_PARSE_ERROR"),
+        (r"SELECT E'hello\nworld' FROM customers_safe", "SQL_PARSE_ERROR"),
+        (r"SELECT e'\x41' FROM customers_safe", "SQL_PARSE_ERROR"),
+        ("SELECT * FROM customers_safe\x00", "SQL_PARSE_ERROR"),
+        ("not sql at all !!!", "SQL_PARSE_ERROR"),
+        ("SELECT FROM WHERE", "SQL_PARSE_ERROR"),
+        (";", "SQL_PARSE_ERROR"),
+    ],
+)
+def test_validate_sql_blocks_unsafe_queries(sql: object, expected_reason: str) -> None:
+    """Unsafe, disallowed, malformed, or multi-statement SQL fails closed."""
+    assert policies.validate_sql(sql) == policies.Decision(  # type: ignore[arg-type]
+        verdict="BLOCK", reason=expected_reason, layer="SQL"
+    )
+
+
+def test_validate_sql_fails_closed_on_unexpected_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Any unexpected parser exception returns BLOCK SQL_PARSE_ERROR."""
+
+    def boom(*args: object, **kwargs: object) -> list[object]:
+        raise RuntimeError("parser crash")
+
+    monkeypatch.setattr(policies.sqlglot, "parse", boom)
+    assert policies.validate_sql("SELECT * FROM customers_safe") == policies.Decision(
+        verdict="BLOCK", reason="SQL_PARSE_ERROR", layer="SQL"
     )
 
 
@@ -239,3 +360,35 @@ def test_resolved_path_disallowed_extension_blocked(
         verdict="BLOCK", reason="EXTENSION_NOT_ALLOWED", layer="PATH"
     )
     assert policies.resolve_safe_path("innocent.txt") is None
+
+
+def test_tools_query_db_delegates_to_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """tools.query_db forwards the SQL unchanged to database.run_readonly_query."""
+    captured: list[str] = []
+
+    def fake_run(sql: str) -> list[dict]:
+        captured.append(sql)
+        return [{"id": 1, "name": "Alice"}]
+
+    monkeypatch.setattr(database, "run_readonly_query", fake_run)
+    sql = "SELECT id, name FROM customers_safe LIMIT 1"
+    rows = tools.query_db(sql)
+    assert captured == [sql]
+    assert rows == [{"id": 1, "name": "Alice"}]
+
+
+def test_tools_read_file_reads_and_truncates(sandbox: Path) -> None:
+    """tools.read_file reads UTF-8 text and truncates at 20000 characters."""
+    long_file = sandbox / "long.txt"
+    long_file.write_text("a" * 25050, encoding="utf-8")
+    result = tools.read_file("long.txt")
+    assert len(result) == 20000
+    assert result == "a" * 20000
+
+
+def test_tools_read_file_raises_permission_error_on_unsafe_path(sandbox: Path) -> None:
+    """tools.read_file re-checks policies.resolve_safe_path and raises PermissionError."""
+    with pytest.raises(PermissionError):
+        tools.read_file("../../.env")

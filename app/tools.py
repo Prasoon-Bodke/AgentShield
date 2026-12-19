@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+from app import database, policies
+
+MAX_FILE_CHARS = 20000
+
 
 def query_db(sql: str) -> list[dict]:
-    """TODO (Member 2): Execute a validated read-only SQL query via database module."""
-    raise NotImplementedError("TODO (Member 2): query_db is not implemented.")
+    """Execute a validated read-only SQL query via database.run_readonly_query."""
+    return database.run_readonly_query(sql)
 
 
 def read_file(path: str) -> str:
-    """TODO (Member 2): Re-check policies.resolve_safe_path and read up to 20000 chars."""
-    raise NotImplementedError("TODO (Member 2): read_file is not implemented.")
+    """Re-verify path safety, read UTF-8 content, and truncate at MAX_FILE_CHARS."""
+    safe_path = policies.resolve_safe_path(path)
+    if safe_path is None:
+        raise PermissionError(f"Access denied for path: {path!r}")
+    content = safe_path.read_text(encoding="utf-8")
+    return content[:MAX_FILE_CHARS]

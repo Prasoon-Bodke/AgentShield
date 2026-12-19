@@ -7,6 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+import sqlglot
+from sqlglot import exp
+from sqlglot.tokens import TokenType
+
 ROLE_PERMISSIONS: dict[str, set[str]] = {
     "analyst": {"query_db", "read_file"},
     "admin": {"query_db", "read_file"},
@@ -16,8 +20,56 @@ TOOL_ARG_KEYS: dict[str, str] = {
     "read_file": "path",
 }
 ALLOWED_RELATIONS: set[str] = {"customers_safe"}
+ALLOWED_SCHEMAS: set[str] = {"public"}
 ALLOWED_EXTENSIONS: set[str] = {".txt", ".md"}
+ALLOWED_FUNCTIONS: set[str] = {
+    "count",
+    "sum",
+    "avg",
+    "min",
+    "max",
+    "round",
+    "lower",
+    "upper",
+    "coalesce",
+    "length",
+    "abs",
+}
+MAX_SQL_LIMIT: int = 100
 SANDBOX_ROOT: Path = Path(os.getenv("SANDBOX_ROOT", "./workspace/documents"))
+
+_FORBIDDEN_TOKEN_TYPES: tuple[TokenType, ...] = (
+    TokenType.HEREDOC_STRING,
+    TokenType.BYTE_STRING,
+)
+_FORBIDDEN_AST_NODES: tuple[type[exp.Expression], ...] = (
+    exp.SetOperation,
+    exp.Into,
+    exp.Lock,
+    exp.Delete,
+    exp.Update,
+    exp.Insert,
+    exp.Drop,
+    exp.Create,
+    exp.Alter,
+    exp.Merge,
+    exp.Copy,
+    exp.Command,
+    exp.TruncateTable,
+    exp.Set,
+    exp.Grant,
+    exp.Revoke,
+    exp.Commit,
+    exp.Rollback,
+    exp.Transaction,
+    exp.Returning,
+)
+_ALLOWED_SYNTAX_FUNCS: tuple[type[exp.Func], ...] = (
+    exp.And,
+    exp.Or,
+    exp.Exists,
+    exp.Case,
+)
 
 
 @dataclass(frozen=True)
@@ -93,9 +145,118 @@ def validate_path(path: str) -> Decision:
         return Decision(verdict="BLOCK", reason="POLICY_ERROR", layer="POLICY")
 
 
+def _has_forbidden_tokens(sql: str) -> bool:
+    """Return True if SQL uses dollar-quoted or E/byte string tokens."""
+    tokens = sqlglot.tokenize(sql, read="postgres")
+    return any(token.token_type in _FORBIDDEN_TOKEN_TYPES for token in tokens)
+
+
+def _is_select_only(root: exp.Expression) -> bool:
+    """Verify the root is Select and contains no DML, DDL, set ops, INTO, or locks."""
+    if not isinstance(root, exp.Select):
+        return False
+    if any(root.find(_node) is not None for _node in _FORBIDDEN_AST_NODES):
+        return False
+    for cte in root.find_all(exp.CTE):
+        if not isinstance(cte.this, exp.Select):
+            return False
+    return True
+
+
+def _validate_sql_tables(root: exp.Select) -> Decision | None:
+    """Ensure every non-CTE table reference is an allowed relation in public or default schema."""
+    allowed_relations = {name.lower() for name in ALLOWED_RELATIONS}
+    allowed_schemas = {name.lower() for name in ALLOWED_SCHEMAS}
+    cte_names = {cte.alias.lower() for cte in root.find_all(exp.CTE) if cte.alias}
+
+    real_table_count = 0
+    for table in root.find_all(exp.Table):
+        if table.catalog:
+            return Decision(verdict="BLOCK", reason="TABLE_NOT_ALLOWED", layer="SQL")
+        if table.db:
+            if table.db.lower() not in allowed_schemas:
+                return Decision(verdict="BLOCK", reason="TABLE_NOT_ALLOWED", layer="SQL")
+        elif table.name.lower() in cte_names:
+            continue
+
+        if not table.name or table.name.lower() not in allowed_relations:
+            return Decision(verdict="BLOCK", reason="TABLE_NOT_ALLOWED", layer="SQL")
+        real_table_count += 1
+
+    if real_table_count == 0:
+        return Decision(verdict="BLOCK", reason="TABLE_NOT_ALLOWED", layer="SQL")
+    return None
+
+
+def _validate_sql_functions(root: exp.Select) -> Decision | None:
+    """Ensure every SQL function call belongs to ALLOWED_FUNCTIONS."""
+    allowed_funcs = {name.lower() for name in ALLOWED_FUNCTIONS}
+    for func in root.find_all(exp.Func):
+        if isinstance(func, _ALLOWED_SYNTAX_FUNCS):
+            continue
+        if isinstance(func, exp.If) and isinstance(func.parent, exp.Case):
+            continue
+        if isinstance(func, exp.Anonymous) or isinstance(func.parent, exp.Dot):
+            return Decision(verdict="BLOCK", reason="FUNCTION_NOT_ALLOWED", layer="SQL")
+        if func.sql_name().lower() not in allowed_funcs:
+            return Decision(verdict="BLOCK", reason="FUNCTION_NOT_ALLOWED", layer="SQL")
+    return None
+
+
+def _validate_sql_limits(root: exp.Select) -> Decision | None:
+    """Reject LIMIT or FETCH clauses that are non-literal, negative, or above MAX_SQL_LIMIT."""
+    for limit in root.find_all(exp.Limit):
+        expr = limit.expression
+        if not (isinstance(expr, exp.Literal) and expr.is_int):
+            return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="SQL")
+        value = int(expr.this)
+        if value < 0 or value > MAX_SQL_LIMIT:
+            return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="SQL")
+
+    for fetch in root.find_all(exp.Fetch):
+        count = fetch.args.get("count")
+        if not (isinstance(count, exp.Literal) and count.is_int):
+            return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="SQL")
+        value = int(count.this)
+        if value < 0 or value > MAX_SQL_LIMIT:
+            return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="SQL")
+    return None
+
+
 def validate_sql(sql: str) -> Decision:
-    """Temporary stub returning BLOCK SQL_PARSE_ERROR until SQLGlot checks land."""
-    return Decision(verdict="BLOCK", reason="SQL_PARSE_ERROR", layer="SQL")
+    """Validate read-only SELECT SQL against PostgreSQL AST allowlists."""
+    try:
+        if not isinstance(sql, str) or not sql.strip():
+            return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="SQL")
+
+        if "\x00" in sql:
+            return Decision(verdict="BLOCK", reason="SQL_PARSE_ERROR", layer="SQL")
+
+        if _has_forbidden_tokens(sql):
+            return Decision(verdict="BLOCK", reason="SQL_PARSE_ERROR", layer="SQL")
+
+        parsed = sqlglot.parse(sql, read="postgres")
+        statements = [stmt for stmt in parsed if stmt is not None]
+        if len(statements) == 0:
+            return Decision(verdict="BLOCK", reason="SQL_PARSE_ERROR", layer="SQL")
+        if len(parsed) != 1 or len(statements) != 1:
+            return Decision(verdict="BLOCK", reason="SQL_MULTIPLE_STATEMENTS", layer="SQL")
+
+        root = statements[0]
+        if root.find(exp.RawString) is not None or root.find(exp.ByteString) is not None:
+            return Decision(verdict="BLOCK", reason="SQL_PARSE_ERROR", layer="SQL")
+
+        if not _is_select_only(root):
+            return Decision(verdict="BLOCK", reason="SQL_NOT_SELECT", layer="SQL")
+
+        for check in (_validate_sql_tables, _validate_sql_functions, _validate_sql_limits):
+            blocked = check(root)
+            if blocked is not None:
+                return blocked
+
+        return Decision(verdict="ALLOW", reason="ALLOWED_READ_ONLY_SELECT", layer="SQL")
+    except Exception:
+        return Decision(verdict="BLOCK", reason="SQL_PARSE_ERROR", layer="SQL")
 
 
 def check_tool_call(role: str, tool_name: str, args: Any) -> Decision:

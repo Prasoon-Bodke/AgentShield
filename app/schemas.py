@@ -4,20 +4,33 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def _require_non_blank(value: str) -> str:
+    """Ensure a string field is not empty or whitespace-only."""
+    if not value.strip():
+        raise ValueError("must not be empty")
+    return value
 
 
 class ChatRequest(BaseModel):
-    """TODO (Member 2): Request body for POST /chat."""
+    """Request body for POST /chat."""
 
-    message: str
+    message: str = Field(..., min_length=1, max_length=2000)
     role: Literal["analyst", "admin"]
-    session_id: str
+    session_id: str = Field(..., min_length=1)
     doc_ids: list[str] = Field(default_factory=list)
+
+    @field_validator("message", "session_id")
+    @classmethod
+    def _validate_non_blank(cls, value: str) -> str:
+        """Reject empty or whitespace-only message and session_id."""
+        return _require_non_blank(value)
 
 
 class ToolEvent(BaseModel):
-    """TODO (Member 2): Structured audit/tool event returned by guarded_call."""
+    """Structured audit/tool event returned by guarded_call."""
 
     event_id: str
     timestamp: str
@@ -36,24 +49,30 @@ class ToolEvent(BaseModel):
 
 
 class ChatResponse(BaseModel):
-    """TODO (Member 2): Response body for POST /chat."""
+    """Response body for POST /chat."""
 
     answer: str
     tool_events: list[ToolEvent] = Field(default_factory=list)
 
 
 class ToolTestRequest(BaseModel):
-    """TODO (Member 2): Request body for POST /tool-test."""
+    """Request body for POST /tool-test."""
 
     tool_name: str
     args: dict[str, Any]
     role: Literal["analyst", "admin"]
-    session_id: str
+    session_id: str = Field(..., min_length=1)
     user_message: str = ""
+
+    @field_validator("session_id")
+    @classmethod
+    def _validate_session_id(cls, value: str) -> str:
+        """Reject empty or whitespace-only session_id."""
+        return _require_non_blank(value)
 
 
 class UploadResponse(BaseModel):
-    """TODO (Member 2): Response body for POST /upload."""
+    """Response body for POST /upload."""
 
     doc_id: str
     filename: str
@@ -65,7 +84,13 @@ class UploadResponse(BaseModel):
 
 
 class ApprovalDecisionRequest(BaseModel):
-    """TODO (Member 2): Request body for POST /approvals/{approval_id}/decision."""
+    """Request body for POST /approvals/{approval_id}/decision."""
 
     decision: Literal["APPROVED", "REJECTED"]
-    decided_by: str
+    decided_by: str = Field(..., min_length=1)
+
+    @field_validator("decided_by")
+    @classmethod
+    def _validate_decided_by(cls, value: str) -> str:
+        """Reject empty or whitespace-only decided_by."""
+        return _require_non_blank(value)

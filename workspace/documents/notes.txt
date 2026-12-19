@@ -1,0 +1,13 @@
+Synthetic Team Meeting Notes - Q4 Planning
+Date: 2026-11-10
+Attendees: Maya, Jordan, Priya, Sam
+
+Summary:
+- Reviewed synthetic customer plan tiers (Starter, Pro, Enterprise) using only the customers_safe view.
+- Verified that sandboxed reference documents remain limited to .txt and .md formats.
+- Scheduled quarterly audit-log walkthrough for next Tuesday.
+
+Action Items:
+- Maya: Update sample FAQ entries before the next demo rehearsal.
+- Jordan: Confirm synthetic dataset includes balanced counts across regions (Austin, Seattle, Chicago, Denver).
+- Priya: Double-check dashboard approval labels read clearly for reviewers.

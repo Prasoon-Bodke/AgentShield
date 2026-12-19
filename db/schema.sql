@@ -1,0 +1,1 @@
+-- TODO (Member 3): Define tables customers, secrets, security_events, approvals, and documents.

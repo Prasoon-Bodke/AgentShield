@@ -1,0 +1,1 @@
+-- TODO (Member 3): Define customers_safe view (id, name, city, balance, plan, email_masked).

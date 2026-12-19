@@ -1,0 +1,1 @@
+-- TODO (Member 3): Define agent_readonly and agent_writer least-privilege Postgres roles.

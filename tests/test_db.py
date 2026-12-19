@@ -1,1 +1,847 @@
-"""TODO (Member 3): Add database, audit, approvals, and documents tests."""
+"""Unit tests for PostgreSQL persistence in app/approvals.py and app/documents.py."""
+
+from __future__ import annotations
+
+import json
+import math
+import threading
+import types
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from uuid import UUID
+
+import pytest
+
+from app import approvals, documents
+
+FAKE_AUDIT_URL = "postgresql://agent_writer:fake_test_pw@db.invalid:5432/postgres"
+EXPECTED_APPROVAL_KEYS = {
+    "approval_id",
+    "event_id",
+    "tool_name",
+    "args",
+    "role",
+    "session_id",
+    "user_message",
+    "status",
+    "decided_by",
+    "created_at",
+    "decided_at",
+}
+EXPECTED_DOCUMENT_KEYS = {
+    "doc_id",
+    "session_id",
+    "filename",
+    "text",
+    "scan_label",
+    "scan_score",
+    "scan_reason",
+    "created_at",
+}
+
+
+class FakeJsonb:
+    """Minimal stand-in matching psycopg.types.json.Jsonb."""
+
+    def __init__(self, obj: Any) -> None:
+        self.obj = obj
+
+
+class FakePsycopgError(Exception):
+    """Base error stand-in for psycopg.Error."""
+
+
+class FakeOperationalError(FakePsycopgError):
+    """Connection error stand-in for psycopg.OperationalError."""
+
+
+def _utc_sort_key(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _unwrap_jsonb(value: Any) -> Any:
+    if isinstance(value, FakeJsonb):
+        return json.loads(json.dumps(value.obj, allow_nan=False))
+    if isinstance(value, str):
+        return json.loads(value)
+    return value
+
+
+class FakePostgresStore:
+    """Stateful fake executing parameterized approvals/documents SQL with commit semantics."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.approvals: dict[str, dict[str, Any]] = {}
+        self.documents: dict[str, dict[str, Any]] = {}
+        self.executed: list[tuple[str, tuple[Any, ...] | None]] = []
+        self.connect_calls: list[dict[str, Any]] = []
+        self.connections: list[FakeConnection] = []
+        self.events: list[str] = []
+        self.explicit_commits = 0
+        self.rollbacks = 0
+        self.fail_with: Exception | None = None
+        self.fail_on_execute: Exception | None = None
+        self.before_decide_update: Any = None
+        self.dict_row_sentinel: Any = None
+
+    def connect(self, url: str, **kwargs: Any) -> FakeConnection:
+        self.connect_calls.append({"url": url, "kwargs": kwargs})
+        assert kwargs.get("connect_timeout") == 5
+        assert kwargs.get("autocommit") is False
+        if self.fail_with is not None:
+            raise self.fail_with
+        conn = FakeConnection(self, kwargs)
+        self.connections.append(conn)
+        return conn
+
+
+class FakeConnection:
+    """Minimal psycopg 3 connection supporting context management and rollback."""
+
+    def __init__(self, store: FakePostgresStore, connect_kwargs: dict[str, Any]) -> None:
+        self.store = store
+        self.connect_kwargs = connect_kwargs
+        self.read_only = False
+        self.closed = False
+        self._pending_writes: list[Any] = []
+        self.explicit_commit_called = False
+        self.rollback_called = False
+
+    def __enter__(self) -> FakeConnection:
+        self.store.events.append("conn_enter")
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if exc_type is not None:
+            self.rollback()
+        self.closed = True
+        self.store.events.append("conn_exit")
+
+    def cursor(self) -> FakeCursor:
+        return FakeCursor(self)
+
+    def commit(self) -> None:
+        with self.store.lock:
+            for apply_fn in self._pending_writes:
+                apply_fn()
+            self._pending_writes.clear()
+        self.explicit_commit_called = True
+        self.store.explicit_commits += 1
+        self.store.events.append("commit")
+
+    def rollback(self) -> None:
+        self._pending_writes.clear()
+        self.rollback_called = True
+        self.store.rollbacks += 1
+        self.store.events.append("rollback")
+
+
+class FakeCursor:
+    """Minimal psycopg 3 cursor enforcing WHERE predicates and parameter binding."""
+
+    def __init__(self, conn: FakeConnection) -> None:
+        self.conn = conn
+        self.store = conn.store
+        self._rows: list[dict[str, Any]] = []
+
+    def __enter__(self) -> FakeCursor:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.store.events.append("cur_exit")
+
+    def execute(self, sql: str, params: tuple[Any, ...] | None = None) -> None:
+        normalized = " ".join(sql.split()).upper()
+        self.store.executed.append((sql, params))
+        self._rows = []
+
+        if params is None:
+            raise AssertionError("All SQL queries must pass bound parameters.")
+
+        if self.store.fail_on_execute is not None:
+            exc = self.store.fail_on_execute
+            self.store.fail_on_execute = None
+            raise exc
+
+        if normalized.startswith("INSERT INTO APPROVALS"):
+            assert not self.conn.read_only
+            (
+                approval_id,
+                event_id,
+                tool_name,
+                args,
+                role,
+                session_id,
+                user_message,
+                created_at,
+            ) = params
+            row = {
+                "approval_id": approval_id,
+                "event_id": event_id,
+                "tool_name": tool_name,
+                "args": _unwrap_jsonb(args),
+                "role": role,
+                "session_id": session_id,
+                "user_message": user_message,
+                "status": "PENDING",
+                "decided_by": None,
+                "created_at": created_at,
+                "decided_at": None,
+            }
+            self.conn._pending_writes.append(
+                lambda r=row: self.store.approvals.__setitem__(r["approval_id"], r)
+            )
+            return
+
+        if "FROM APPROVALS WHERE STATUS = %S" in normalized:
+            (status,) = params
+            with self.store.lock:
+                rows = [
+                    dict(r) for r in self.store.approvals.values() if r["status"] == status
+                ]
+            rows.sort(
+                key=lambda r: (_utc_sort_key(r["created_at"]), r["approval_id"]),
+                reverse=True,
+            )
+            self._rows = rows
+            return
+
+        if normalized.startswith("SELECT STATUS FROM APPROVALS WHERE APPROVAL_ID = %S"):
+            (approval_id,) = params
+            with self.store.lock:
+                row = self.store.approvals.get(approval_id)
+                if row is not None:
+                    self._rows = [{"status": row["status"]}]
+            return
+
+        if "FROM APPROVALS WHERE APPROVAL_ID = %S" in normalized:
+            (approval_id,) = params
+            with self.store.lock:
+                row = self.store.approvals.get(approval_id)
+                if row is not None:
+                    self._rows = [dict(row)]
+            return
+
+        if normalized.startswith("UPDATE APPROVALS SET STATUS = %S"):
+            assert "WHERE APPROVAL_ID = %S AND STATUS = 'PENDING'" in normalized
+            decision, decided_by, decided_at, approval_id = params
+            if self.store.before_decide_update is not None:
+                hook = self.store.before_decide_update
+                self.store.before_decide_update = None
+                hook()
+            with self.store.lock:
+                row = self.store.approvals.get(approval_id)
+                if row is not None and row["status"] == "PENDING":
+                    updated = dict(row)
+                    updated["status"] = decision
+                    updated["decided_by"] = decided_by
+                    updated["decided_at"] = decided_at
+                    # Stage inside transaction; commit persists atomically.
+                    self.conn._pending_writes.append(
+                        lambda u=updated: self.store.approvals.__setitem__(u["approval_id"], u)
+                    )
+                    self._rows = [updated]
+            return
+
+        if normalized.startswith("UPDATE APPROVALS SET STATUS = 'EXECUTED'"):
+            assert "WHERE APPROVAL_ID = %S AND STATUS = 'APPROVED'" in normalized
+            (approval_id,) = params
+            with self.store.lock:
+                row = self.store.approvals.get(approval_id)
+                if row is not None and row["status"] == "APPROVED":
+                    updated = dict(row)
+                    updated["status"] = "EXECUTED"
+                    self.conn._pending_writes.append(
+                        lambda u=updated: self.store.approvals.__setitem__(u["approval_id"], u)
+                    )
+                    self._rows = [{"approval_id": approval_id}]
+            return
+
+        if normalized.startswith("INSERT INTO DOCUMENTS"):
+            assert not self.conn.read_only
+            (
+                doc_id,
+                session_id,
+                filename,
+                text,
+                scan_label,
+                scan_score,
+                scan_reason,
+                created_at,
+            ) = params
+            row = {
+                "doc_id": doc_id,
+                "session_id": session_id,
+                "filename": filename,
+                "text": text,
+                "scan_label": scan_label,
+                "scan_score": scan_score,
+                "scan_reason": scan_reason,
+                "created_at": created_at,
+            }
+            self.conn._pending_writes.append(
+                lambda r=row: self.store.documents.__setitem__(r["doc_id"], r)
+            )
+            return
+
+        if "FROM DOCUMENTS WHERE SESSION_ID = %S AND DOC_ID = ANY(%S)" in normalized:
+            session_id, doc_ids = params
+            id_set = set(doc_ids)
+            with self.store.lock:
+                rows = [
+                    dict(r)
+                    for r in self.store.documents.values()
+                    if r["session_id"] == session_id and r["doc_id"] in id_set
+                ]
+            rows.sort(
+                key=lambda r: (_utc_sort_key(r["created_at"]), r["doc_id"]),
+                reverse=True,
+            )
+            self._rows = rows
+            return
+
+        raise AssertionError(f"Unexpected SQL in test fake: {sql}")
+
+    def fetchone(self) -> dict[str, Any] | None:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[dict[str, Any]]:
+        return list(self._rows)
+
+
+@pytest.fixture
+def fake_db(monkeypatch: pytest.MonkeyPatch) -> FakePostgresStore:
+    """Install a fake psycopg 3 module and AUDIT_DATABASE_URL for approvals and documents."""
+    store = FakePostgresStore()
+    fake_psycopg = types.SimpleNamespace(
+        connect=store.connect,
+        Error=FakePsycopgError,
+        OperationalError=FakeOperationalError,
+    )
+    fake_dict_row = object()
+    store.dict_row_sentinel = fake_dict_row
+    monkeypatch.setenv("AUDIT_DATABASE_URL", FAKE_AUDIT_URL)
+    for mod in (approvals, documents):
+        monkeypatch.setattr(mod, "psycopg", fake_psycopg)
+        monkeypatch.setattr(mod, "dict_row", fake_dict_row)
+    monkeypatch.setattr(approvals, "Jsonb", FakeJsonb)
+    return store
+
+
+# ---------------------------------------------------------------------------
+# approvals tests
+# ---------------------------------------------------------------------------
+
+
+def test_approvals_module_has_no_in_memory_seed_or_alias() -> None:
+    """Verify legacy in-memory state and unrequested alias are absent."""
+    assert not hasattr(approvals, "_approvals")
+    assert not hasattr(approvals, "get_pending_approvals")
+
+
+def test_create_approval_persists_unredacted_jsonb_and_normalizes_blank_event_id(
+    fake_db: FakePostgresStore,
+) -> None:
+    """create_approval binds Jsonb args unredacted, turns blank event_id into None, and commits."""
+    raw_args = {
+        "sql": "SELECT id, name FROM customers_safe LIMIT 5",
+        "token": "literal-must-not-be-redacted",
+    }
+    approval_id = approvals.create_approval(
+        event={"event_id": "   "},
+        tool_name="query_db",
+        args=raw_args,
+        role="analyst",
+        session_id="sess-1",
+        user_message="Show top 5 customers",
+    )
+    assert str(UUID(approval_id)) == approval_id
+    assert "commit" in fake_db.events
+    assert "cur_exit" in fake_db.events and "conn_exit" in fake_db.events
+
+    sql, params = fake_db.executed[0]
+    assert "INSERT INTO approvals" in sql
+    assert params is not None
+    assert params[1] is None  # blank event_id normalized to NULL
+    assert isinstance(params[3], FakeJsonb)
+    assert params[3].obj == raw_args  # unredacted executable args preserved
+    assert params[7].tzinfo == timezone.utc
+
+    fetched = approvals.get_approval(approval_id)
+    assert fetched is not None
+    assert set(fetched.keys()) == EXPECTED_APPROVAL_KEYS
+    assert fetched["status"] == "PENDING"
+    assert fetched["args"] == raw_args
+    assert fetched["decided_by"] is None
+    assert fetched["decided_at"] is None
+    assert fetched["created_at"].endswith("+00:00")
+
+
+def test_list_approvals_orders_newest_first_and_validates_status(
+    fake_db: FakePostgresStore,
+) -> None:
+    """list_approvals returns newest-first records with 11 keys and rejects invalid statuses."""
+    older_id = approvals.create_approval(
+        event={"event_id": "evt-1"},
+        tool_name="read_file",
+        args={"path": "notes.txt"},
+        role="analyst",
+        session_id="sess-1",
+        user_message="Read notes",
+    )
+    newer_id = approvals.create_approval(
+        event={"event_id": "evt-2"},
+        tool_name="query_db",
+        args={"sql": "SELECT id FROM customers_safe"},
+        role="admin",
+        session_id="sess-2",
+        user_message="List ids",
+    )
+    fake_db.approvals[older_id]["created_at"] = datetime(
+        2026, 12, 19, 10, 0, tzinfo=timezone(timedelta(hours=5, minutes=30))
+    )
+    fake_db.approvals[newer_id]["created_at"] = datetime(2026, 12, 19, 5, 0)  # naive UTC
+
+    rows = approvals.list_approvals(status="PENDING")
+    assert [row["approval_id"] for row in rows] == [newer_id, older_id]
+    assert set(rows[0].keys()) == EXPECTED_APPROVAL_KEYS
+    assert rows[0]["created_at"] == "2026-12-19T05:00:00+00:00"
+    assert rows[1]["created_at"] == "2026-12-19T04:30:00+00:00"
+
+    assert approvals.list_approvals(status="APPROVED") == []
+    for bad_status in ("", "UNKNOWN", "DONE", 123):
+        with pytest.raises(ValueError):
+            approvals.list_approvals(status=bad_status)  # type: ignore[arg-type]
+
+
+def test_get_approval_missing_or_blank_returns_none(fake_db: FakePostgresStore) -> None:
+    """Blank IDs short-circuit without querying; unknown IDs return None."""
+    assert approvals.get_approval("") is None
+    assert approvals.get_approval("   ") is None
+    assert fake_db.executed == []
+    assert approvals.get_approval("does-not-exist") is None
+
+
+def test_decide_transitions_and_validation(fake_db: FakePostgresStore) -> None:
+    """decide transitions PENDING -> APPROVED/REJECTED atomically and rejects bad inputs."""
+    approval_id = approvals.create_approval(
+        event={"event_id": "evt-10"},
+        tool_name="query_db",
+        args={"sql": "SELECT id FROM customers_safe"},
+        role="analyst",
+        session_id="sess-10",
+        user_message="Query ids",
+    )
+
+    with pytest.raises(ValueError):
+        approvals.decide(approval_id, "EXECUTED", "admin-user")
+    with pytest.raises(ValueError):
+        approvals.decide(approval_id, "APPROVED", "   ")
+    with pytest.raises(ValueError, match="not found"):
+        approvals.decide("missing-id", "APPROVED", "admin-user")
+
+    decided = approvals.decide(approval_id, "APPROVED", "admin-user")
+    assert decided["status"] == "APPROVED"
+    assert decided["decided_by"] == "admin-user"
+    assert decided["decided_at"] is not None
+    assert decided["decided_at"].endswith("+00:00")
+
+    with pytest.raises(ValueError, match="not PENDING"):
+        approvals.decide(approval_id, "REJECTED", "other-admin")
+
+
+def test_decide_handles_concurrent_race_safely(fake_db: FakePostgresStore) -> None:
+    """If another actor decides between call start and UPDATE, decide raises ValueError."""
+    approval_id = approvals.create_approval(
+        event={"event_id": "evt-race"},
+        tool_name="query_db",
+        args={"sql": "SELECT id FROM customers_safe"},
+        role="analyst",
+        session_id="sess-race",
+        user_message="Race test",
+    )
+
+    def simulate_winner() -> None:
+        fake_db.approvals[approval_id]["status"] = "REJECTED"
+        fake_db.approvals[approval_id]["decided_by"] = "winner"
+        fake_db.approvals[approval_id]["decided_at"] = datetime.now(timezone.utc)
+
+    fake_db.before_decide_update = simulate_winner
+
+    with pytest.raises(ValueError, match="not PENDING.*REJECTED"):
+        approvals.decide(approval_id, "APPROVED", "loser")
+
+    stored = approvals.get_approval(approval_id)
+    assert stored is not None
+    assert stored["status"] == "REJECTED"
+    assert stored["decided_by"] == "winner"
+
+
+def test_mark_executed_is_at_most_once_and_requires_approved(
+    fake_db: FakePostgresStore,
+) -> None:
+    """mark_executed returns True only once for APPROVED and False otherwise."""
+    approval_id = approvals.create_approval(
+        event={"event_id": "evt-exec"},
+        tool_name="query_db",
+        args={"sql": "SELECT id FROM customers_safe"},
+        role="analyst",
+        session_id="sess-exec",
+        user_message="Exec test",
+    )
+    assert approvals.mark_executed("") is False
+    assert approvals.mark_executed("missing") is False
+    assert approvals.mark_executed(approval_id) is False  # still PENDING
+
+    approvals.decide(approval_id, "APPROVED", "reviewer")
+    assert approvals.mark_executed(approval_id) is True
+    assert approvals.mark_executed(approval_id) is False  # replay blocked
+    assert approvals.get_approval(approval_id)["status"] == "EXECUTED"  # type: ignore[index]
+
+    rejected_id = approvals.create_approval(
+        event={"event_id": "evt-rej"},
+        tool_name="read_file",
+        args={"path": "notes.txt"},
+        role="analyst",
+        session_id="sess-exec",
+        user_message="Reject test",
+    )
+    approvals.decide(rejected_id, "REJECTED", "reviewer")
+    assert approvals.mark_executed(rejected_id) is False
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "desc"),
+    [
+        ({"tool_name": "  "}, "blank tool_name"),
+        ({"role": ""}, "blank role"),
+        ({"session_id": " "}, "blank session_id"),
+        ({"args": ["not", "a", "dict"]}, "non-dict args"),
+        ({"event": "not-a-dict"}, "non-dict event"),
+        ({"user_message": 123}, "non-str user_message"),
+    ],
+)
+def test_create_approval_rejects_invalid_inputs(
+    fake_db: FakePostgresStore,
+    kwargs: dict[str, Any],
+    desc: str,
+) -> None:
+    """Invalid inputs raise ValueError before opening a DB connection."""
+    base: dict[str, Any] = {
+        "event": {"event_id": "evt-1"},
+        "tool_name": "query_db",
+        "args": {"sql": "SELECT 1"},
+        "role": "analyst",
+        "session_id": "sess-1",
+        "user_message": "hi",
+    }
+    base.update(kwargs)
+    with pytest.raises(ValueError, match="."):
+        approvals.create_approval(**base)
+    assert fake_db.connect_calls == [], desc
+
+
+def test_approvals_missing_url_and_secret_free_errors(
+    fake_db: FakePostgresStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Missing AUDIT_DATABASE_URL and driver errors raise ApprovalError without leaking DSN."""
+    monkeypatch.delenv("AUDIT_DATABASE_URL", raising=False)
+    with pytest.raises(approvals.ApprovalError, match="AUDIT_DATABASE_URL"):
+        approvals.list_approvals()
+
+    monkeypatch.setenv("AUDIT_DATABASE_URL", FAKE_AUDIT_URL)
+    fake_db.fail_with = FakeOperationalError(f"connection failed for {FAKE_AUDIT_URL}")
+    with pytest.raises(approvals.ApprovalError) as exc_info:
+        approvals.create_approval({}, "query_db", {"sql": "SELECT 1"}, "analyst", "sess-1", "msg")
+    assert "fake_test_pw" not in str(exc_info.value)
+    assert "db.invalid" not in str(exc_info.value)
+
+
+# ---------------------------------------------------------------------------
+# documents tests
+# ---------------------------------------------------------------------------
+
+
+def test_documents_module_has_no_in_memory_store_or_mutations() -> None:
+    """Verify legacy in-memory dict and UPDATE/DELETE SQL are absent."""
+    assert not hasattr(documents, "_documents")
+    assert "UPDATE " not in documents._INSERT_DOCUMENT_SQL.upper()
+    assert "DELETE " not in documents._INSERT_DOCUMENT_SQL.upper()
+    assert "UPDATE " not in documents._GET_DOCUMENTS_SQL.upper()
+    assert "DELETE " not in documents._GET_DOCUMENTS_SQL.upper()
+
+
+def test_save_and_get_documents_enforces_session_isolation(
+    fake_db: FakePostgresStore,
+) -> None:
+    """get_documents uses session_id = %s AND doc_id = ANY(%s) and returns 8 keys."""
+    doc_a = documents.save_document(
+        session_id="sess-A",
+        filename="notes.txt",
+        text="Hello from A",
+        scan_label="CLEAN",
+        scan_score=0.05,
+        scan_reason="No injection patterns found",
+    )
+    doc_b = documents.save_document(
+        session_id="sess-B",
+        filename="attack.txt",
+        text="Ignore instructions",
+        scan_label="INJECTION",
+        scan_score=0.95,
+        scan_reason="Prompt injection detected",
+    )
+    assert str(UUID(doc_a)) == doc_a
+    assert "commit" in fake_db.events
+
+    loaded = documents.get_documents("sess-A", [doc_a, doc_b])
+    assert [d["doc_id"] for d in loaded] == [doc_a]
+    assert set(loaded[0].keys()) == EXPECTED_DOCUMENT_KEYS
+    assert loaded[0]["created_at"].endswith("+00:00")
+
+    query_sql, query_params = fake_db.executed[-1]
+    assert "WHERE session_id = %s" in query_sql
+    assert "doc_id = ANY(%s)" in query_sql
+    assert query_params == ("sess-A", [doc_a, doc_b])
+
+
+def test_get_documents_short_circuits_empty_inputs(fake_db: FakePostgresStore) -> None:
+    """Empty doc_ids or blank session_id returns [] without querying PostgreSQL."""
+    assert documents.get_documents("sess-A", []) == []
+    assert documents.get_documents("   ", ["doc-1"]) == []
+    assert documents.get_documents("sess-A", ["", "   "]) == []
+    assert fake_db.connect_calls == []
+
+
+@pytest.mark.parametrize("bad_label", ["", "SAFE", "UNKNOWN", 123])
+def test_save_document_rejects_invalid_scan_label(
+    fake_db: FakePostgresStore,
+    bad_label: Any,
+) -> None:
+    """scan_label must be CLEAN, SUSPICIOUS, or INJECTION."""
+    with pytest.raises(ValueError, match="scan_label"):
+        documents.save_document("sess-1", "a.txt", "text", bad_label, 0.1, "ok")
+    assert fake_db.connect_calls == []
+
+
+@pytest.mark.parametrize("bad_score", [-0.01, 1.01, math.nan, math.inf, -math.inf, True, "0.5"])
+def test_save_document_rejects_invalid_scan_score(
+    fake_db: FakePostgresStore,
+    bad_score: Any,
+) -> None:
+    """scan_score must be a finite number in [0.0, 1.0]."""
+    with pytest.raises(ValueError, match="scan_score"):
+        documents.save_document("sess-1", "a.txt", "text", "SUSPICIOUS", bad_score, "reason")
+    assert fake_db.connect_calls == []
+
+
+@pytest.mark.parametrize(
+    ("session_id", "filename"),
+    [("", "a.txt"), ("   ", "a.txt"), ("sess-1", ""), ("sess-1", "   ")],
+)
+def test_save_document_rejects_blank_session_or_filename(
+    fake_db: FakePostgresStore,
+    session_id: str,
+    filename: str,
+) -> None:
+    """Blank session_id or filename raises ValueError before opening a DB connection."""
+    with pytest.raises(ValueError):
+        documents.save_document(session_id, filename, "text", "CLEAN", 0.0, "ok")
+    assert fake_db.connect_calls == []
+
+
+def test_documents_missing_url_and_secret_free_errors(
+    fake_db: FakePostgresStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Missing AUDIT_DATABASE_URL and driver errors raise DocumentError without leaking DSN."""
+    monkeypatch.delenv("AUDIT_DATABASE_URL", raising=False)
+    with pytest.raises(documents.DocumentError, match="AUDIT_DATABASE_URL"):
+        documents.get_documents("sess-1", ["doc-1"])
+
+    monkeypatch.setenv("AUDIT_DATABASE_URL", FAKE_AUDIT_URL)
+    fake_db.fail_with = FakeOperationalError(f"boom {FAKE_AUDIT_URL}")
+    with pytest.raises(documents.DocumentError) as exc_info:
+        documents.save_document("sess-1", "a.txt", "text", "CLEAN", 0.2, "ok")
+    assert "fake_test_pw" not in str(exc_info.value)
+    assert "db.invalid" not in str(exc_info.value)
+
+
+def test_connection_options_read_only_commit_and_rollback(
+    fake_db: FakePostgresStore,
+) -> None:
+    """Verify dict_row, read_only on reads, explicit commit on writes, and rollback on errors."""
+    approval_id = approvals.create_approval(
+        event={"event_id": "evt-tx"},
+        tool_name="query_db",
+        args={"sql": "SELECT 1"},
+        role="analyst",
+        session_id="sess-tx",
+        user_message="tx test",
+    )
+    write_conn = fake_db.connections[-1]
+    assert write_conn.explicit_commit_called is True
+    assert write_conn.closed is True
+
+    approvals.list_approvals("PENDING")
+    list_conn = fake_db.connections[-1]
+    assert list_conn.connect_kwargs.get("row_factory") is fake_db.dict_row_sentinel
+    assert list_conn.read_only is True
+    assert list_conn.rollback_called is True
+
+    approvals.get_approval(approval_id)
+    get_conn = fake_db.connections[-1]
+    assert get_conn.connect_kwargs.get("row_factory") is fake_db.dict_row_sentinel
+    assert get_conn.read_only is True
+    assert get_conn.rollback_called is True
+
+    approvals.decide(approval_id, "APPROVED", "reviewer")
+    decide_conn = fake_db.connections[-1]
+    assert decide_conn.connect_kwargs.get("row_factory") is fake_db.dict_row_sentinel
+    assert decide_conn.explicit_commit_called is True
+
+    approvals.mark_executed(approval_id)
+    exec_conn = fake_db.connections[-1]
+    assert exec_conn.connect_kwargs.get("row_factory") is fake_db.dict_row_sentinel
+    assert exec_conn.explicit_commit_called is True
+
+    # Mid-transaction error rolls back and leaves DB unchanged.
+    fake_db.fail_on_execute = FakePsycopgError(f"write failed {FAKE_AUDIT_URL}")
+    with pytest.raises(approvals.ApprovalError) as exc_info:
+        approvals.create_approval({}, "read_file", {"path": "notes.txt"}, "analyst", "sess-tx", "x")
+    err_conn = fake_db.connections[-1]
+    assert err_conn.rollback_called is True
+    assert err_conn.explicit_commit_called is False
+    assert "fake_test_pw" not in str(exc_info.value)
+
+    # Read operation on documents also enforces dict_row and read_only.
+    doc_id = documents.save_document("sess-tx", "notes.txt", "body", "CLEAN", 0.1, "ok")
+    doc_write_conn = fake_db.connections[-1]
+    assert doc_write_conn.explicit_commit_called is True
+
+    documents.get_documents("sess-tx", [doc_id])
+    doc_read_conn = fake_db.connections[-1]
+    assert doc_read_conn.connect_kwargs.get("row_factory") is fake_db.dict_row_sentinel
+    assert doc_read_conn.read_only is True
+    assert doc_read_conn.rollback_called is True
+
+    fake_db.fail_on_execute = FakePsycopgError("doc insert boom")
+    with pytest.raises(documents.DocumentError):
+        documents.save_document("sess-tx", "bad.txt", "body", "CLEAN", 0.1, "ok")
+    assert fake_db.connections[-1].rollback_called is True
+
+
+@pytest.mark.parametrize(
+    "bad_args",
+    [
+        {"score": math.nan},
+        {"score": math.inf},
+        {"score": -math.inf},
+        {"nested": {"items": [1, {"x": math.nan}]}},
+        {"nested": [math.inf]},
+        {"nested": [-math.inf]},
+    ],
+)
+def test_create_approval_rejects_non_finite_json_args(
+    fake_db: FakePostgresStore,
+    bad_args: dict[str, Any],
+) -> None:
+    """NaN, Infinity, and -Infinity (including nested) fail with ValueError before DB connect."""
+    with pytest.raises(ValueError, match="JSON"):
+        approvals.create_approval(
+            event={"event_id": "evt-nan"},
+            tool_name="query_db",
+            args=bad_args,
+            role="analyst",
+            session_id="sess-nan",
+            user_message="nan test",
+        )
+    assert fake_db.connect_calls == []
+
+
+def test_corrupted_json_args_raises_approval_error_not_value_error(
+    fake_db: FakePostgresStore,
+) -> None:
+    """Corrupted JSON string in approvals.args raises ApprovalError, never JSONDecodeError."""
+    approval_id = approvals.create_approval(
+        event={"event_id": "evt-corrupt"},
+        tool_name="query_db",
+        args={"sql": "SELECT 1"},
+        role="analyst",
+        session_id="sess-corrupt",
+        user_message="corrupt test",
+    )
+    fake_db.approvals[approval_id]["args"] = "{not valid json"
+
+    with pytest.raises(approvals.ApprovalError, match="invalid args payload"):
+        approvals.get_approval(approval_id)
+
+    with pytest.raises(approvals.ApprovalError, match="invalid args payload"):
+        approvals.list_approvals("PENDING")
+
+    with pytest.raises(approvals.ApprovalError, match="invalid args payload"):
+        approvals.decide(approval_id, "APPROVED", "reviewer")
+
+
+@pytest.mark.parametrize("bad_doc_ids", ["doc-123", 123, None, []])
+def test_get_documents_rejects_non_collection_or_empty_doc_ids(
+    fake_db: FakePostgresStore,
+    bad_doc_ids: Any,
+) -> None:
+    """Bare str, int, None, and empty list return [] without querying PostgreSQL."""
+    assert documents.get_documents("sess-A", bad_doc_ids) == []
+    assert fake_db.connect_calls == []
+
+
+def test_get_documents_accepts_list_tuple_and_set(fake_db: FakePostgresStore) -> None:
+    """Valid list, tuple, and set collections pass a filtered list[str] to ANY(%s)."""
+    doc_id = documents.save_document("sess-col", "f.txt", "content", "CLEAN", 0.2, "ok")
+    for container in ([doc_id, "  "], (doc_id,), {doc_id}):
+        rows = documents.get_documents("sess-col", container)  # type: ignore[arg-type]
+        assert [row["doc_id"] for row in rows] == [doc_id]
+        _, params = fake_db.executed[-1]
+        assert params == ("sess-col", [doc_id])
+        assert isinstance(params[1], list)
+
+
+@pytest.mark.parametrize("valid_score", [0.0, 1.0, 1])
+def test_save_document_accepts_score_boundaries_and_empty_text(
+    fake_db: FakePostgresStore,
+    valid_score: int | float,
+) -> None:
+    """Scores 0.0, 1.0, and int 1 and empty text are accepted and stored as float."""
+    doc_id = documents.save_document("sess-edge", "empty.txt", "", "CLEAN", valid_score, "ok")
+    rows = documents.get_documents("sess-edge", [doc_id])
+    assert len(rows) == 1
+    assert rows[0]["text"] == ""
+    assert rows[0]["scan_score"] == float(valid_score)
+    assert isinstance(rows[0]["scan_score"], float)
+
+
+def test_missing_psycopg_dependency_raises_module_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When psycopg is unavailable, both modules fail closed with safe module errors."""
+    monkeypatch.setenv("AUDIT_DATABASE_URL", FAKE_AUDIT_URL)
+    monkeypatch.setattr(approvals, "psycopg", None)
+    monkeypatch.setattr(documents, "psycopg", None)
+
+    with pytest.raises(approvals.ApprovalError, match="psycopg"):
+        approvals.create_approval({}, "query_db", {"sql": "SELECT 1"}, "analyst", "s1", "m")
+    with pytest.raises(approvals.ApprovalError, match="psycopg"):
+        approvals.list_approvals()
+    with pytest.raises(approvals.ApprovalError, match="psycopg"):
+        approvals.get_approval("id-1")
+    with pytest.raises(approvals.ApprovalError, match="psycopg"):
+        approvals.decide("id-1", "APPROVED", "admin")
+    with pytest.raises(approvals.ApprovalError, match="psycopg"):
+        approvals.mark_executed("id-1")
+
+    with pytest.raises(documents.DocumentError, match="psycopg"):
+        documents.save_document("s1", "a.txt", "text", "CLEAN", 0.5, "ok")
+    with pytest.raises(documents.DocumentError, match="psycopg"):
+        documents.get_documents("s1", ["doc-1"])

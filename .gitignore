@@ -5,6 +5,7 @@ __pycache__/
 *.db
 *.log
 logs/
+data/
 .pytest_cache/
 tests/attacks/*.pdf
 PREFLIGHT_REPORT.md

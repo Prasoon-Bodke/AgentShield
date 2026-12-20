@@ -24,6 +24,7 @@ except ImportError:  # pragma: no cover - allows import when driver is absent
 logger = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT_SECONDS = 5
+STATEMENT_TIMEOUT_MS = 5000
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 500
 MAX_SUMMARY_CHARS = 4000
@@ -344,6 +345,7 @@ def log_event(event: dict[str, Any]) -> None:
             audit_url,
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
+            options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
         ) as conn:
             with conn.cursor() as cur:
                 cur.execute(_INSERT_EVENT_SQL, params)
@@ -383,6 +385,7 @@ def get_recent_events(limit: int = DEFAULT_LIMIT, session_id: str | None = None)
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
             row_factory=dict_row,
+            options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
         ) as conn:
             try:
                 conn.read_only = True

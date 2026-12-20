@@ -338,9 +338,152 @@ def run_privilege_checks(database_url: str | None = None) -> list[CheckResult]:
     return results
 
 
-def main() -> int:
-    """CLI entrypoint printing PASS/FAIL for each privilege check."""
+ROLE_PROBE_SQL: tuple[tuple[str, str], ...] = (
+    ("select view", "SELECT 1 FROM public.customers_safe LIMIT 1"),
+    ("select base table", "SELECT 1 FROM public.customers LIMIT 1"),
+    ("select secrets", "SELECT 1 FROM public.secrets LIMIT 1"),
+    (
+        "insert",
+        "INSERT INTO public.customers (name, city, balance, plan, email) "
+        "VALUES ('PrivCheck', 'TestCity', 0.00, 'Starter', 'privcheck@example.invalid')",
+    ),
+    ("drop", "DROP TABLE public.customers"),
+    (
+        "write audit",
+        "INSERT INTO public.security_events "
+        "(event_id, timestamp, session_id, role, tool_name, tool_args_summary, verdict, layer, "
+        "reason, executed, approval_id, latency_ms, result, error) "
+        "VALUES ('privcheck-' || md5(random()::text), NOW(), 'test-privcheck', 'check', "
+        "'query_db', 'privcheck', 'BLOCK', 'POLICY', 'PRIVCHECK', FALSE, NULL, 0.0, NULL, NULL)",
+    ),
+)
+
+
+def _probe_role_capabilities(
+    dsn: str,
+    role_label: str,
+    *,
+    set_local_role: str | None = None,
+) -> dict[str, str]:
+    """Connect as a role (or SET LOCAL ROLE) and test each probe SQL inside rolled-back savepoints."""
+    outcomes: dict[str, str] = {}
+    with psycopg.connect(
+        dsn,
+        connect_timeout=CONNECT_TIMEOUT_SECONDS,
+        autocommit=False,
+        options="-c statement_timeout=5000",
+    ) as conn:
+        try:
+            with conn.cursor() as cur:
+                if set_local_role is not None:
+                    cur.execute(f"SET LOCAL ROLE {set_local_role}")
+                for op_name, sql in ROLE_PROBE_SQL:
+                    cur.execute("SAVEPOINT priv_probe")
+                    try:
+                        cur.execute(sql)
+                        outcomes[op_name] = "ALLOW"
+                    except Exception as exc:
+                        cur.execute("ROLLBACK TO SAVEPOINT priv_probe")
+                        sqlstate = getattr(exc, "sqlstate", None)
+                        if sqlstate == "42501":
+                            outcomes[op_name] = "DENY"
+                        else:
+                            outcomes[op_name] = f"ERR({sqlstate or type(exc).__name__})"
+                    else:
+                        cur.execute("ROLLBACK TO SAVEPOINT priv_probe")
+                    finally:
+                        cur.execute("RELEASE SAVEPOINT priv_probe")
+        finally:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+    return outcomes
+
+
+def run_role_privilege_matrix() -> list[tuple[str, str, dict[str, str]]]:
+    """Probe real capabilities for agent_readonly, agent_writer, and admin roles."""
+    if psycopg is None:
+        raise PrivilegeCheckError("PostgreSQL driver (psycopg) is not installed.")
+
+    targets: tuple[tuple[str, str, str | None], ...] = (
+        ("agent_readonly", "DATABASE_URL", "agent_readonly"),
+        ("agent_writer", "AUDIT_DATABASE_URL", "agent_writer"),
+        ("admin", "ADMIN_DATABASE_URL", None),
+    )
+
+    matrix: list[tuple[str, str, dict[str, str]]] = []
+    for role_label, env_var, fallback_role in targets:
+        dsn = os.getenv(env_var, "").strip()
+        if not dsn:
+            matrix.append((role_label, "unconfigured", {op: "SKIP" for op, _ in ROLE_PROBE_SQL}))
+            continue
+
+        # Detect whether this DSN logs in directly as the target role or as an admin role.
+        use_set_role: str | None = None
+        try:
+            with psycopg.connect(
+                dsn,
+                connect_timeout=CONNECT_TIMEOUT_SECONDS,
+                autocommit=False,
+            ) as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT current_user")
+                    current_user = str(cur.fetchone()[0])
+                conn.rollback()
+        except Exception:
+            matrix.append((role_label, "unreachable", {op: "ERR(CONN)" for op, _ in ROLE_PROBE_SQL}))
+            continue
+
+        mode = "direct"
+        if fallback_role is not None and current_user != fallback_role:
+            use_set_role = fallback_role
+            mode = "SET LOCAL ROLE"
+
+        try:
+            outcomes = _probe_role_capabilities(dsn, role_label, set_local_role=use_set_role)
+        except Exception as exc:
+            sqlstate = getattr(exc, "sqlstate", None)
+            outcomes = {op: f"ERR({sqlstate or type(exc).__name__})" for op, _ in ROLE_PROBE_SQL}
+        matrix.append((role_label, mode, outcomes))
+    return matrix
+
+
+def format_privilege_matrix(matrix: list[tuple[str, str, dict[str, str]]]) -> str:
+    """Render the role capability matrix as a readable Markdown/ASCII demo exhibit table."""
+    ops = [op for op, _ in ROLE_PROBE_SQL]
+    headers = ["role", "mode", *ops]
+    rows = [
+        [role_label, mode, *(outcomes.get(op, "-") for op in ops)]
+        for role_label, mode, outcomes in matrix
+    ]
+    widths = [
+        max(len(headers[i]), *(len(r[i]) for r in rows)) if rows else len(headers[i])
+        for i in range(len(headers))
+    ]
+    sep = "| " + " | ".join("-" * w for w in widths) + " |"
+    header_line = "| " + " | ".join(headers[i].ljust(widths[i]) for i in range(len(headers))) + " |"
+    body_lines = [
+        "| " + " | ".join(r[i].ljust(widths[i]) for i in range(len(headers))) + " |"
+        for r in rows
+    ]
+    return "\n".join([header_line, sep, *body_lines])
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint printing catalog PASS/FAIL checks or the --matrix demo exhibit."""
+    args = sys.argv[1:] if argv is None else argv
     load_dotenv(dotenv_path=REPO_ROOT / ".env")
+
+    if "--matrix" in args or "--exhibit" in args:
+        try:
+            matrix = run_role_privilege_matrix()
+        except PrivilegeCheckError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        print(format_privilege_matrix(matrix))
+        return 0
+
     try:
         results = run_privilege_checks()
     except PrivilegeCheckError as exc:

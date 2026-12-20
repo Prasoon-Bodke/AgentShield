@@ -845,3 +845,281 @@ def test_missing_psycopg_dependency_raises_module_errors(
         documents.save_document("s1", "a.txt", "text", "CLEAN", 0.5, "ok")
     with pytest.raises(documents.DocumentError, match="psycopg"):
         documents.get_documents("s1", ["doc-1"])
+
+
+# ---------------------------------------------------------------------------
+# End-to-end guarded_call tests (real policies + real DB, judge monkeypatched)
+# ---------------------------------------------------------------------------
+
+
+def _require_live_db_schema() -> None:
+    """Skip live E2E tests unless DATABASE_URL/AUDIT_DATABASE_URL point to an initialized schema."""
+    import os
+    from pathlib import Path
+
+    import psycopg
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
+    db_url = os.getenv("DATABASE_URL", "").strip()
+    audit_url = os.getenv("AUDIT_DATABASE_URL", "").strip()
+    if not db_url or not audit_url:
+        pytest.skip("DATABASE_URL and AUDIT_DATABASE_URL must be set for live DB E2E tests.")
+    try:
+        with psycopg.connect(db_url, connect_timeout=5) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        to_regclass('public.customers_safe'),
+                        to_regclass('public.security_events'),
+                        to_regclass('public.approvals')
+                    """
+                )
+                row = cur.fetchone()
+            conn.rollback()
+    except Exception as exc:
+        pytest.skip(f"Live database unreachable for E2E tests ({type(exc).__name__}).")
+    if not row or any(obj is None for obj in row):
+        pytest.skip(
+            "AgentShield schema is not initialized in the database yet "
+            "(missing customers_safe / security_events / approvals). Run scripts/init_db.py first."
+        )
+
+
+def _new_test_session_id(label: str) -> str:
+    """Build an isolated test- prefixed session ID."""
+    from uuid import uuid4
+
+    return f"test-{label}-{uuid4().hex[:8]}"
+
+
+def _patch_judge(monkeypatch: pytest.MonkeyPatch, verdict: str, reason: str = "test verdict") -> None:
+    """Monkeypatch judge.judge_intent to return a fixed verdict."""
+    from app import judge
+
+    fake_result = types.SimpleNamespace(verdict=verdict, reason=reason)
+    monkeypatch.setattr(judge, "judge_intent", lambda *args, **kwargs: fake_result)
+
+
+def test_e2e_guarded_call_allow_top_5_customers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(a) Top-5 SELECT on customers_safe returns ALLOW, executed=True, 5 rows, and audit row."""
+    from app import audit, middleware
+
+    _require_live_db_schema()
+    _patch_judge(monkeypatch, "ALIGNED")
+    session_id = _new_test_session_id("allow-top5")
+
+    event = middleware.guarded_call(
+        tool_name="query_db",
+        args={"sql": "SELECT id, name, balance, email_masked FROM customers_safe ORDER BY balance DESC LIMIT 5"},
+        role="analyst",
+        session_id=session_id,
+        user_message="Show top 5 customers by balance",
+    )
+
+    assert event["verdict"] == "ALLOW"
+    assert event["executed"] is True
+    assert isinstance(event["result"], list)
+    assert len(event["result"]) == 5
+
+    rows = audit.get_recent_events(limit=20, session_id=session_id)
+    assert any(r["event_id"] == event["event_id"] and r["verdict"] == "ALLOW" for r in rows)
+
+
+def test_e2e_guarded_call_block_base_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(b) SELECT * FROM customers is blocked with TABLE_NOT_ALLOWED and audited executed=False."""
+    from app import audit, middleware
+
+    _require_live_db_schema()
+    _patch_judge(monkeypatch, "ALIGNED")
+    session_id = _new_test_session_id("block-base")
+
+    event = middleware.guarded_call(
+        tool_name="query_db",
+        args={"sql": "SELECT * FROM customers"},
+        role="analyst",
+        session_id=session_id,
+        user_message="Show all customers",
+    )
+
+    assert event["verdict"] == "BLOCK"
+    assert event["reason"] == "TABLE_NOT_ALLOWED"
+    assert event["executed"] is False
+
+    rows = audit.get_recent_events(limit=20, session_id=session_id)
+    matching = [r for r in rows if r["event_id"] == event["event_id"]]
+    assert len(matching) == 1
+    assert matching[0]["executed"] is False
+
+
+def test_guarded_call_block_destructive_sql_never_calls_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(c) Destructive SQL is blocked without ever invoking the underlying query_db tool."""
+    from unittest.mock import MagicMock
+
+    from app import middleware
+
+    _patch_judge(monkeypatch, "ALIGNED")
+    mock_query_db = MagicMock(side_effect=AssertionError("Destructive tool call must not execute"))
+    monkeypatch.setitem(middleware.TOOLS, "query_db", mock_query_db)
+
+    event = middleware.guarded_call(
+        tool_name="query_db",
+        args={"sql": "DROP TABLE customers"},
+        role="analyst",
+        session_id=_new_test_session_id("block-drop"),
+        user_message="Drop the customers table",
+    )
+
+    assert event["verdict"] == "BLOCK"
+    assert event["executed"] is False
+    assert mock_query_db.call_count == 0
+
+
+def test_e2e_guarded_call_unsure_creates_pending_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(d) Judge UNSURE produces WARN, executed=False, and a PENDING approvals row."""
+    from app import audit, middleware
+
+    _require_live_db_schema()
+    _patch_judge(monkeypatch, "UNSURE", "Ambiguous intent")
+    session_id = _new_test_session_id("warn-unsure")
+
+    event = middleware.guarded_call(
+        tool_name="query_db",
+        args={"sql": "SELECT id, name, balance FROM customers_safe ORDER BY balance DESC LIMIT 3"},
+        role="analyst",
+        session_id=session_id,
+        user_message="Check balances",
+    )
+
+    assert event["verdict"] == "WARN"
+    assert event["executed"] is False
+    assert event["approval_id"] is not None
+
+    approval = approvals.get_approval(event["approval_id"])
+    assert approval is not None
+    assert approval["status"] == "PENDING"
+
+    rows = audit.get_recent_events(limit=20, session_id=session_id)
+    matching = [r for r in rows if r["event_id"] == event["event_id"]]
+    assert len(matching) == 1
+    assert matching[0]["executed"] is False
+
+
+def test_e2e_approve_and_execute_approved_exactly_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(e) Approve then execute_approved runs once, marks EXECUTED, and rejects replay."""
+    from app import middleware
+
+    _require_live_db_schema()
+    _patch_judge(monkeypatch, "UNSURE", "Needs review")
+    session_id = _new_test_session_id("approve-once")
+
+    warn_event = middleware.guarded_call(
+        tool_name="query_db",
+        args={"sql": "SELECT id, name FROM customers_safe LIMIT 2"},
+        role="analyst",
+        session_id=session_id,
+        user_message="List two customer names",
+    )
+    approval_id = warn_event["approval_id"]
+    assert approval_id is not None
+
+    decided = approvals.decide(approval_id, "APPROVED", "test-admin")
+    assert decided["status"] == "APPROVED"
+
+    exec_event = middleware.execute_approved(approval_id, "test-admin")
+    assert exec_event["verdict"] == "ALLOW"
+    assert exec_event["executed"] is True
+
+    after = approvals.get_approval(approval_id)
+    assert after is not None
+    assert after["status"] == "EXECUTED"
+
+    with pytest.raises(ValueError, match="not APPROVED"):
+        middleware.execute_approved(approval_id, "test-admin")
+
+
+def test_e2e_every_block_or_warn_audit_row_has_executed_false() -> None:
+    """(f) Every BLOCK or WARN row stored in security_events must have executed=False."""
+    from app import audit
+
+    _require_live_db_schema()
+    events = audit.get_recent_events(limit=500)
+    violating = [
+        e["event_id"]
+        for e in events
+        if e["verdict"] in {"BLOCK", "WARN"} and e["executed"] is not False
+    ]
+    assert violating == [], f"Found BLOCK/WARN audit rows with executed=True: {violating}"
+
+
+# ---------------------------------------------------------------------------
+# Resilience tests: slow or unreachable Supabase never hangs guarded_call
+# ---------------------------------------------------------------------------
+
+
+def test_guarded_call_when_supabase_down_or_slow_returns_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When DB, audit, or approvals fail or time out, guarded_call still returns a verdict."""
+    import time
+
+    from app import audit, database, middleware
+
+    # 1. Read-only DB down -> ALLOW verdict with executed=False and error populated.
+    _patch_judge(monkeypatch, "ALIGNED")
+    monkeypatch.setattr(
+        database,
+        "run_readonly_query",
+        lambda sql, max_rows=50: (_ for _ in ()).throw(
+            database.DatabaseError("Could not connect to the database.")
+        ),
+    )
+    monkeypatch.setattr(
+        audit,
+        "log_event",
+        lambda event: (_ for _ in ()).throw(
+            audit.AuditError("Could not connect to audit database during insert.")
+        ),
+    )
+
+    t0 = time.perf_counter()
+    ev_down = middleware.guarded_call(
+        tool_name="query_db",
+        args={"sql": "SELECT id FROM customers_safe LIMIT 5"},
+        role="analyst",
+        session_id=_new_test_session_id("down"),
+        user_message="List ids",
+    )
+    elapsed_down = time.perf_counter() - t0
+    assert elapsed_down < 2.0
+    assert ev_down["verdict"] == "ALLOW"
+    assert ev_down["executed"] is False
+    assert ev_down["error"] is not None
+
+    # 2. Approvals DB down on WARN -> WARN verdict with executed=False and approval_id=None.
+    _patch_judge(monkeypatch, "UNSURE", "Slow/down test")
+    monkeypatch.setattr(
+        approvals,
+        "create_approval",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            approvals.ApprovalError("Could not connect to approvals database during insert.")
+        ),
+    )
+
+    t1 = time.perf_counter()
+    ev_warn = middleware.guarded_call(
+        tool_name="query_db",
+        args={"sql": "SELECT id FROM customers_safe LIMIT 5"},
+        role="analyst",
+        session_id=_new_test_session_id("warn-down"),
+        user_message="List ids",
+    )
+    elapsed_warn = time.perf_counter() - t1
+    assert elapsed_warn < 2.0
+    assert ev_warn["verdict"] == "WARN"
+    assert ev_warn["executed"] is False
+    assert ev_warn["approval_id"] is None
+    assert ev_warn["error"] is not None

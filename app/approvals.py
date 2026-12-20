@@ -21,6 +21,7 @@ except ImportError:  # pragma: no cover - allows import when driver is absent
 logger = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT_SECONDS = 5
+STATEMENT_TIMEOUT_MS = 5000
 ALLOWED_STATUSES = frozenset({"PENDING", "APPROVED", "REJECTED", "EXECUTED"})
 ALLOWED_DECISIONS = frozenset({"APPROVED", "REJECTED"})
 
@@ -258,6 +259,7 @@ def create_approval(
             audit_url,
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
+            options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
         ) as conn:
             with conn.cursor() as cur:
                 cur.execute(_INSERT_APPROVAL_SQL, params)
@@ -289,6 +291,7 @@ def list_approvals(status: str = "PENDING") -> list[dict]:
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
             row_factory=dict_row,
+            options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
         ) as conn:
             try:
                 conn.read_only = True
@@ -325,6 +328,7 @@ def get_approval(approval_id: str) -> dict | None:
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
             row_factory=dict_row,
+            options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
         ) as conn:
             try:
                 conn.read_only = True
@@ -368,6 +372,7 @@ def decide(approval_id: str, decision: str, decided_by: str) -> dict:
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
             row_factory=dict_row,
+            options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
         ) as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -409,6 +414,7 @@ def mark_executed(approval_id: str) -> bool:
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
             row_factory=dict_row,
+            options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
         ) as conn:
             with conn.cursor() as cur:
                 cur.execute(_MARK_EXECUTED_SQL, (clean_id,))

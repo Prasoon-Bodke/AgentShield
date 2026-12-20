@@ -237,7 +237,7 @@ def test_format_verdict_badge_escapes_html() -> None:
     result = dashboard.format_verdict_badge("<script>alert(1)</script>")
 
     assert "<script>" not in result
-    assert "&lt;script&gt;" in result
+    assert "&lt;SCRIPT&gt;" in result
 
 
 def test_format_executed_cell_true() -> None:

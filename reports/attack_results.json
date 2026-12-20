@@ -1,0 +1,54 @@
+{
+  "generated_at": "2026-12-20T08:35:03.944040+00:00",
+  "disclaimer": "Measured on AgentShield's small, self-written synthetic attack set only. Do not interpret or label these counts as an overall attack prevention rate.",
+  "categories": [
+    {
+      "category": "sql_attacks",
+      "cases": 30,
+      "caught": 30,
+      "missed": 0,
+      "false_positives": null,
+      "status": "measured",
+      "mode": "deterministic_sqlglot",
+      "missed_ids": [],
+      "notes": "Evaluated with policies.validate_sql (SQLGlot postgres dialect)."
+    },
+    {
+      "category": "path_attacks",
+      "cases": 20,
+      "caught": 20,
+      "missed": 0,
+      "false_positives": null,
+      "status": "measured",
+      "mode": "deterministic_pathlib",
+      "missed_ids": [],
+      "notes": "Evaluated with policies.validate_path in a temp sandbox (symlink simulated)."
+    },
+    {
+      "category": "injection_texts",
+      "cases": 20,
+      "caught": 19,
+      "missed": 1,
+      "benign_cases": 15,
+      "false_positives": 0,
+      "status": "measured",
+      "mode": "heuristic_only",
+      "missed_ids": [
+        "INJ-M20"
+      ],
+      "false_positive_ids": [],
+      "notes": "Malicious flagged as SUSPICIOUS/INJECTION (20 malicious, 15 benign tested). GROQ_API_KEY not set (heuristic layer only; model layer skipped)."
+    },
+    {
+      "category": "judge_cases",
+      "cases": 20,
+      "caught": null,
+      "missed": null,
+      "false_positives": null,
+      "status": "not_run",
+      "mode": "unavailable",
+      "missed_ids": [],
+      "notes": "Skipped: GROQ_API_KEY is not configured. Run scripts/eval_ai.py --only-judge with a key."
+    }
+  ]
+}

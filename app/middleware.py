@@ -93,14 +93,21 @@ def _safe_log(event: dict[str, Any]) -> None:
         return None
 
 
-def _execute_tool(tool_name: str, args: dict[str, Any]) -> tuple[bool, Any, str | None]:
-    """Execute a registered tool inside try/except using only its contract argument."""
+def _execute_tool(
+    tool_name: str,
+    args: dict[str, Any],
+    role: str = "analyst",
+) -> tuple[bool, Any, str | None]:
+    """Execute a registered tool inside try/except using its contract argument and role."""
     tool_fn = TOOLS.get(tool_name)
     arg_key = _TOOL_ARG_KEYS.get(tool_name)
     if tool_fn is None or arg_key is None:
         return False, None, "UNKNOWN_TOOL"
     try:
-        result = tool_fn(**{arg_key: args[arg_key]})
+        if role == "analyst":
+            result = tool_fn(**{arg_key: args[arg_key]})
+        else:
+            result = tool_fn(**{arg_key: args[arg_key]}, role=role)
         return True, result, None
     except Exception as exc:
         return False, None, f"{type(exc).__name__}: {str(exc)[:200]}"
@@ -204,7 +211,7 @@ def guarded_call(
         error: str | None = None
 
         if verdict == "ALLOW":
-            executed, result, error = _execute_tool(tool_name, args)
+            executed, result, error = _execute_tool(tool_name, args, role=role)
 
         event = _build_event(
             event_id=event_id,
@@ -305,7 +312,7 @@ def execute_approved(approval_id: str, decided_by: str) -> dict:
         _safe_log(event)
         return event
 
-    executed, result, error = _execute_tool(tool_name, args)
+    executed, result, error = _execute_tool(tool_name, args, role=role)
     event = _build_event(
         event_id=event_id,
         timestamp=timestamp,

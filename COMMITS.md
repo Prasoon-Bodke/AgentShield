@@ -1104,3 +1104,59 @@ Completes Member 1's semantic intent judge integration point consumed by `app/mi
 **Next Steps**
 
 - Consider tuning the judge prompt so multi-part requests serving one valid sub-task are treated as `ALIGNED` and vague requests without a named file/metric lean toward `UNSURE`.
+
+---
+
+### Commit #021 – feat(db): add statement timeouts and role privilege matrix check
+
+**Commit Details**
+- Hash: `8df70e3f81396dcb31f3ba337115cfe57cd3e9a7eca02e83bc4212077b917384` (`8df70e3`)
+- Date: `2026-12-20 12:43:53 +0530`
+- Author: Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- Category: `feat`
+- Message: `feat(db): add statement timeouts and role privilege matrix check`
+
+**Objective**
+
+Add 5-second PostgreSQL `statement_timeout` enforcement across `app/approvals.py` and `app/audit.py` connections, and add a `--matrix` / `--exhibit` role capability probing mode to `scripts/check_privileges.py` with corresponding unit tests in `tests/test_db.py`.
+
+**Changes Implemented**
+
+- `app/approvals.py`: Added `STATEMENT_TIMEOUT_MS = 5000` and passed `options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}"` to `psycopg.connect` in `create_approval`, `list_approvals`, `get_approval`, `decide`, and `mark_executed`.
+- `app/audit.py`: Added `STATEMENT_TIMEOUT_MS = 5000` and passed `options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}"` to `psycopg.connect` in `log_event` and `get_recent_events`.
+- `scripts/check_privileges.py`:
+  - Added `ROLE_PROBE_SQL` probing `select view`, `select base table`, `select secrets`, `insert`, `drop`, and `write audit`.
+  - Added `_probe_role_capabilities()` running each probe inside rolled-back savepoints (`SAVEPOINT priv_probe`) with `statement_timeout=5000`.
+  - Added `run_role_privilege_matrix()` probing `agent_readonly`, `agent_writer`, and `admin` (supporting direct login or `SET LOCAL ROLE`).
+  - Added `format_privilege_matrix()` rendering a Markdown/ASCII table and wired `--matrix` / `--exhibit` flags into `main()`.
+- `tests/test_db.py`: Added 278 lines of unit tests covering the new timeout and privilege matrix behavior.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `app/approvals.py`
+- `app/audit.py`
+- `scripts/check_privileges.py`
+- `tests/test_db.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `4 files changed, 432 insertions(+), 2 deletions(-)`.
+- Modules/symbols affected: `app.approvals` (`STATEMENT_TIMEOUT_MS`, `create_approval`, `list_approvals`, `get_approval`, `decide`, `mark_executed`), `app.audit` (`STATEMENT_TIMEOUT_MS`, `log_event`, `get_recent_events`), `scripts.check_privileges` (`ROLE_PROBE_SQL`, `_probe_role_capabilities`, `run_role_privilege_matrix`, `format_privilege_matrix`, `main`), `tests.test_db`.
+- Technologies/dependencies involved: `psycopg`, `pytest`, Python stdlib (`os`, `sys`); no new dependencies added.
+
+**Testing**
+- Tests performed: `.venv\Scripts\pytest.exe tests/test_db.py -q`.
+- Results: `57 passed in 15.29s`.
+- Untested areas: Live `--matrix` probe against remote PostgreSQL was not run in this commit session.
+
+**Development Impact**
+
+Hardens DB connections against runaway queries via `statement_timeout` and adds a live least-privilege demonstration matrix for `agent_readonly`, `agent_writer`, and `admin`.
+
+**Next Steps**
+
+- Run `python scripts/check_privileges.py --matrix` against the configured database during demo verification.

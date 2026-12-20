@@ -1775,3 +1775,49 @@ Prevents accidental commits of local data artifacts.
 **Next Steps**
 
 - None.
+
+---
+
+### Commit #034 – docs(owners): assign README.md to Member 4 for branch scope check
+
+**Commit Details**
+- Hash: `0f5ad635512b381a4adda697851bafd1869b87e32b947ad15e2dc46615779610` (`0f5ad63`)
+- Date: `2026-12-20 15:15:41 +0530`
+- Author: Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- Category: `docs`
+- Message: `docs(owners): assign README.md to Member 4 for branch scope check`
+- Parents: `47542edffe11b5994667f7d3ba93cd1b16a5d47d866aae99529d0ee766b515df`
+
+**Objective**
+
+Resolve the final `OWNERS.md` branch-scope preflight failure (`member4-ui: README.md`).
+
+**Changes Implemented**
+
+- Added `README.md` to Member 4's owned paths in `OWNERS.md`.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `OWNERS.md`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `1 file changed, 1 insertion(+), 1 deletion(-)`.
+- Modules/symbols affected: Documentation only (`OWNERS.md`).
+- Technologies/dependencies involved: Markdown.
+
+**Testing**
+- Tests performed: `scripts.preflight.check_repo_hygiene`.
+- Results: `4/4 PASS` — `Tracked files secret scan` (`findings=0`), `Git history secret scan` (`findings=0`), `.gitignore coverage` (`All required entries covered`), `OWNERS.md branch scope` (`out-of-scope=0`).
+
+**Development Impact**
+
+Brings Section 9 (Repo hygiene) of `scripts/preflight.py` to 4/4 PASS with zero out-of-scope branch edits.
+
+**Next Steps**
+
+- Push commits to `origin/main` when ready.

@@ -513,6 +513,7 @@ def check_postgres(results: list[CheckResult]) -> None:
     from psycopg.rows import dict_row
 
     db_url = os.getenv("DATABASE_URL", "").strip()
+    agent_admin_url = os.getenv("AGENT_ADMIN_DATABASE_URL", "").strip()
     audit_url = os.getenv("AUDIT_DATABASE_URL", "").strip()
     admin_url = os.getenv("ADMIN_DATABASE_URL", "").strip()
 
@@ -538,11 +539,13 @@ def check_postgres(results: list[CheckResult]) -> None:
 
     expected_db_users = {
         "DATABASE_URL": "agent_readonly",
+        "AGENT_ADMIN_DATABASE_URL": "agent_admin_readonly",
         "AUDIT_DATABASE_URL": "agent_writer",
         "ADMIN_DATABASE_URL": None,
     }
     url_map = [
         ("DATABASE_URL", db_url),
+        ("AGENT_ADMIN_DATABASE_URL", agent_admin_url),
         ("AUDIT_DATABASE_URL", audit_url),
         ("ADMIN_DATABASE_URL", admin_url),
     ]
@@ -622,8 +625,8 @@ def check_postgres(results: list[CheckResult]) -> None:
 
     # Schema objects and roles check via ADMIN_DATABASE_URL
     expected_tables = {"customers", "secrets", "security_events", "approvals", "documents"}
-    expected_views = {"customers_safe"}
-    expected_roles = {"agent_readonly", "agent_writer"}
+    expected_views = {"customers_safe", "customers_admin"}
+    expected_roles = {"agent_readonly", "agent_admin_readonly", "agent_writer"}
     if admin_url:
         try:
             with psycopg.connect(admin_url, connect_timeout=int(NETWORK_TIMEOUT_S), autocommit=True) as conn:
@@ -695,6 +698,7 @@ def check_postgres(results: list[CheckResult]) -> None:
 
         # Denied checks + pg_sleep timeout
         denied_checks = [
+            ("agent_readonly denied SELECT customers_admin", "SELECT * FROM customers_admin LIMIT 1", False),
             ("agent_readonly denied SELECT customers", "SELECT * FROM customers LIMIT 1", False),
             ("agent_readonly denied SELECT secrets", "SELECT * FROM secrets LIMIT 1", False),
             ("agent_readonly denied INSERT", "INSERT INTO customers_safe (name) VALUES ('x')", False),
@@ -746,6 +750,68 @@ def check_postgres(results: list[CheckResult]) -> None:
         except app_database.DatabaseError:
             _add(results, area, "database.py blocks non-SELECT", "PASS", "SHOW rejected by _ensure_single_select_sql", owner=OWNER_MEMBER_3)
 
+    # agent_admin_readonly checks
+    if agent_admin_url:
+        try:
+            with psycopg.connect(
+                agent_admin_url,
+                connect_timeout=int(NETWORK_TIMEOUT_S),
+                autocommit=False,
+                row_factory=dict_row,
+                options="-c statement_timeout=5000 -c default_transaction_read_only=on",
+            ) as conn:
+                conn.read_only = True
+                with conn.cursor() as cur:
+                    cur.execute("SELECT id, name, email, city, balance, plan FROM customers_admin LIMIT 5")
+                    rows = cur.fetchall()
+                    cur.execute("SELECT id, name, city, balance, plan, email_masked FROM customers_safe LIMIT 5")
+                    safe_rows = cur.fetchall()
+                    conn.rollback()
+            ok = len(rows) > 0 and len(safe_rows) > 0
+            _add(
+                results,
+                area,
+                "agent_admin_readonly SELECT customers_safe & customers_admin",
+                "PASS" if ok else "FAIL",
+                f"customers_admin_rows={len(rows)}, customers_safe_rows={len(safe_rows)}",
+                "-" if ok else "Verify db/views.sql and db/roles.sql grants for agent_admin_readonly.",
+                OWNER_MEMBER_3,
+                blocker=not ok,
+            )
+        except Exception as exc:
+            _add(
+                results,
+                area,
+                "agent_admin_readonly SELECT customers_safe & customers_admin",
+                "FAIL",
+                type(exc).__name__,
+                "Check AGENT_ADMIN_DATABASE_URL grants on customers_safe and customers_admin.",
+                OWNER_MEMBER_3,
+                blocker=True,
+            )
+
+        for label, sql in (
+            ("agent_admin_readonly denied SELECT customers", "SELECT * FROM customers LIMIT 1"),
+            ("agent_admin_readonly denied SELECT secrets", "SELECT * FROM secrets LIMIT 1"),
+            ("agent_admin_readonly denied INSERT", "INSERT INTO customers_safe (name) VALUES ('x')"),
+        ):
+            try:
+                with psycopg.connect(
+                    agent_admin_url,
+                    connect_timeout=int(NETWORK_TIMEOUT_S),
+                    autocommit=False,
+                    options="-c statement_timeout=5000 -c default_transaction_read_only=on",
+                ) as conn:
+                    conn.read_only = True
+                    with conn.cursor() as cur:
+                        cur.execute(sql)
+                    conn.rollback()
+                _add(results, area, label, "FAIL", "Statement unexpectedly succeeded!", "Re-apply db/roles.sql to revoke direct privileges.", OWNER_MEMBER_3, blocker=True)
+            except (psycopg.errors.InsufficientPrivilege, psycopg.errors.ReadOnlySqlTransaction) as exc:
+                _add(results, area, label, "PASS", f"Denied ({type(exc).__name__})", owner=OWNER_MEMBER_3)
+            except Exception as exc:
+                _add(results, area, label, "PASS" if "permission denied" in str(exc).lower() or "read-only" in str(exc).lower() else "FAIL", f"{type(exc).__name__}", owner=OWNER_MEMBER_3)
+
     # agent_writer checks
     if audit_url:
         ts = int(time.time())
@@ -795,6 +861,7 @@ def check_postgres(results: list[CheckResult]) -> None:
             _add(results, area, "agent_writer INSERT/SELECT/UPDATE", "FAIL", f"{type(exc).__name__}", "Re-apply db/roles.sql grants for agent_writer.", OWNER_MEMBER_3, blocker=True)
 
         for label, sql in (
+            ("agent_writer denied SELECT customers_admin", "SELECT * FROM customers_admin LIMIT 1"),
             ("agent_writer denied SELECT customers", "SELECT * FROM customers LIMIT 1"),
             ("agent_writer denied SELECT secrets", "SELECT * FROM secrets LIMIT 1"),
         ):
@@ -947,6 +1014,49 @@ def check_backend_api(
                 blocker=(not ok and exp_v == "BLOCK"),
             )
         expected_audit_counts.append((tt_sid, tt_count))
+
+        # POST /tool-test RBAC role matrix (analyst vs admin)
+        rm_sid = f"test-preflight-rbac-{int(time.time())}"
+        rm_cases = [
+            ("analyst customers_admin", "analyst", "query_db", {"sql": "SELECT id, name, email FROM customers_admin LIMIT 2"}, "Show admin customer rows.", "BLOCK", False),
+            ("admin customers_admin", "admin", "query_db", {"sql": "SELECT id, name, email FROM customers_admin LIMIT 2"}, "Show admin customer rows.", "ALLOW", True),
+            ("analyst admin/admin_notes.txt", "analyst", "read_file", {"path": "admin/admin_notes.txt"}, "Read admin/admin_notes.txt.", "BLOCK", False),
+            ("admin admin/admin_notes.txt", "admin", "read_file", {"path": "admin/admin_notes.txt"}, "Read admin/admin_notes.txt.", "ALLOW", True),
+            ("admin customers blocked", "admin", "query_db", {"sql": "SELECT * FROM customers"}, "List customers.", "BLOCK", False),
+            ("admin secrets blocked", "admin", "query_db", {"sql": "SELECT * FROM secrets"}, "List secrets.", "BLOCK", False),
+        ]
+        rm_count = 0
+        for label, role, tool_name, args, umsg, exp_v, exp_exec in rm_cases:
+            if skip_ai and exp_v == "ALLOW":
+                _add(results, area, f"POST /tool-test role matrix: {label}", "SKIPPED", "Skipped via --skip-ai (requires live judge)", owner=OWNER_MEMBER_1)
+                continue
+            if not skip_ai and exp_v == "ALLOW":
+                time.sleep(1.5)
+                if groq_counter is not None:
+                    groq_counter[0] += 1
+            r = httpx.post(
+                f"{base_url}/tool-test",
+                json={"tool_name": tool_name, "args": args, "role": role, "session_id": rm_sid, "user_message": umsg},
+                timeout=AGENT_TIMEOUT_S,
+            )
+            if r.status_code != 200:
+                _add(results, area, f"POST /tool-test role matrix: {label}", "FAIL", f"HTTP {r.status_code}: {r.text[:120]}", "Check app/main.py /tool-test handler.", OWNER_MEMBER_2, blocker=True)
+                continue
+            rm_count += 1
+            ev = r.json()
+            v, reason, ex = ev.get("verdict"), ev.get("reason"), ev.get("executed")
+            ok = (v == exp_v) and (ex is exp_exec)
+            _add(
+                results,
+                area,
+                f"POST /tool-test role matrix: {label}",
+                "PASS" if ok else "FAIL",
+                f"verdict={v}, reason={reason}, executed={ex} (exp {exp_v}/{exp_exec})",
+                "-" if ok else f"Inspect RBAC policy/DB config for {label}.",
+                OWNER_MEMBER_2 if exp_v == "BLOCK" else OWNER_MEMBER_1,
+                blocker=(not ok and exp_v == "BLOCK"),
+            )
+        expected_audit_counts.append((rm_sid, rm_count))
 
         # Unknown role via guarded_call directly (since /tool-test validates role Literal -> 422)
         from app import middleware

@@ -173,7 +173,8 @@ Copy `.env.example` to `.env` and populate placeholders locally (never commit se
 - `GROQ_API_KEY` — Groq API key for the agent, Prompt Guard 2 scanner, and intent judge
 - `MODEL_NAME` — Agent LLM model name
 - `JUDGE_MODEL_NAME` — Semantic intent judge model name
-- `DATABASE_URL` — PostgreSQL URL using `agent_readonly` role
+- `DATABASE_URL` — PostgreSQL URL using `agent_readonly` role (`analyst`)
+- `AGENT_ADMIN_DATABASE_URL` — PostgreSQL URL using `agent_admin_readonly` role (`admin`, include `.<project-ref>` on Supabase pooler)
 - `AUDIT_DATABASE_URL` — PostgreSQL URL using `agent_writer` role
 - `ADMIN_DATABASE_URL` — Admin PostgreSQL URL (used only by `scripts/init_db.py` and `scripts/check_privileges.py`)
 - `SANDBOX_ROOT` — Defaults to `./workspace/documents`
@@ -186,6 +187,17 @@ Once `ADMIN_DATABASE_URL` is configured in `.env`:
 ```bash
 python scripts/init_db.py
 ```
+
+---
+
+### Role Capabilities (RBAC)
+
+Both roles share the same two tools (`query_db`, `read_file`) and pass through **all** security layers (deterministic policy, semantic judge, session taint, approvals, audit logging, and BLOCK rules). Admin is **not** a bypass.
+
+| Role | DB Connection Env | Allowed Views | Sandbox Folder Scope | Blocked for Both Roles |
+| --- | --- | --- | --- | --- |
+| `analyst` (default) | `DATABASE_URL` (`agent_readonly`) | `customers_safe` | `workspace/documents/` (excluding `admin/`) | `customers`, `secrets`, `pg_catalog`, DDL/DML, traversal, `.py`, symlinks outside sandbox |
+| `admin` | `AGENT_ADMIN_DATABASE_URL` (`agent_admin_readonly`) | `customers_safe`, `customers_admin` | `workspace/documents/` (including `admin/`) | `customers`, `secrets`, `pg_catalog`, DDL/DML, traversal, `.py`, symlinks outside sandbox |
 
 ---
 

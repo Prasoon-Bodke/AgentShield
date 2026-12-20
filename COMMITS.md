@@ -984,3 +984,66 @@ Completed the single zero-trust tool interception choke point and atomic human-a
 
 - Implement `app/ingest.py`, finish `/upload`, `/approvals`, and `/approvals/{approval_id}/decision` in `app/main.py`, and add `tests/test_api.py` (Member 2).
 - Integrate with Member 1's `app/judge.py` once merged and run end-to-end tests.
+
+---
+
+### Commit #019 – feat(api): implement ingest, upload, approvals endpoints and API tests
+
+**Commit Details**
+- Hash: `713ae29d9750e45e757568308cdddaa629a2840313440a99bfbfb72b7804dbcb` (`713ae29`)
+- Date: `2026-12-20 12:07:48 +0530`
+- Author: Shreya Chaudhari `<shreyachau21@gmail.com>`
+- Category: `feat`
+- Message: `feat(api): implement ingest, upload, approvals endpoints and API tests`
+
+**Objective**
+
+Implement document text extraction in `app/ingest.py`, complete the remaining FastAPI endpoints (`/upload`, `/approvals`, `/approvals/{approval_id}/decision`) and `/chat` document context assembly in `app/main.py`, and add offline `TestClient` tests in `tests/test_api.py`.
+
+**Changes Implemented**
+
+- Replaced stub in `app/ingest.py`:
+  - Added `ALLOWED_EXTENSIONS = frozenset({".pdf", ".txt", ".md"})`, `MAX_TEXT_CHARS = 50_000`, and `PDF_MAGIC = b"%PDF"`.
+  - Guarded `import pypdf` with `try/except ImportError` so module import succeeds when optional parser dependency is absent (matching `app/audit.py` and `app/documents.py`).
+  - Implemented `_extract_pdf_text(data)`: checks `%PDF` magic bytes, parses via `pypdf.PdfReader`, raises `ValueError` for encrypted, page-less, blank, or malformed PDFs, stops early past `50_000` characters, and returns text capped at `50_000` characters.
+  - Implemented `_extract_plain_text(data)`: decodes UTF-8 and caps output at `50_000` characters, raising `ValueError` on `UnicodeDecodeError`.
+  - Implemented `extract_text(data, filename)`: validates filename, bytes input, non-empty payload, and allowed extension before dispatching.
+- Updated `app/main.py`:
+  - Added `_build_document_context(docs)` joining non-empty loaded documents under `## <filename>` headers and truncating to `MAX_DOCUMENT_CONTEXT_CHARS = 12_000`.
+  - Updated `POST /chat` to handle `documents.DocumentError` with HTTP `502`, pass formatted `document_context` to `agent.run_agent`, and return HTTP `502` without stack traces on `AgentError` or unexpected exceptions.
+  - Implemented `POST /upload`: validates non-blank `session_id` (`422`), enforces `.pdf`/`.txt`/`.md` allowlist (`415`), reads up to `MAX_UPLOAD_BYTES + 1` bytes and rejects payloads over 5 MB (`413`), extracts text (`400` on `ValueError`), runs `injection.scan_text`, persists via `documents.save_document` (`502` on `DocumentError`), calls `session_state.mark_tainted(session_id, scan_label)` when `scan_label != "CLEAN"`, logs metadata only (never document text), and returns `UploadResponse`.
+  - Implemented `GET /approvals`: delegates to `approvals.list_approvals(status=status)` (`400` on `ValueError`, `502` on `ApprovalError`).
+  - Implemented `POST /approvals/{approval_id}/decision`: maps `ValueError` via `_raise_approval_value_error` (`404` not found, `409` non-`PENDING`/already decided, `400` otherwise); on `APPROVED` calls `approvals.decide` then `middleware.execute_approved`; on `REJECTED` calls `approvals.decide` then logs a `BLOCK` event via `audit.log_event` with `layer="HUMAN"`, `reason="REJECTED_BY_HUMAN"`, and `executed=False` (warning only if audit logging fails).
+- Added 18 offline tests in `tests/test_api.py` using FastAPI `TestClient` and `monkeypatch` (stubbing `agent.run_agent`, `injection.scan_text`, `judge.judge_intent`, `database.run_readonly_query`, `documents`, `approvals`, `audit`, and `ingest.pypdf`).
+
+**Files Created**
+- None
+
+**Files Modified**
+- `app/ingest.py`
+- `app/main.py`
+- `tests/test_api.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `3 files changed, 841 insertions(+), 17 deletions(-)`.
+- Modules/symbols affected: `app.ingest` (`ALLOWED_EXTENSIONS`, `MAX_TEXT_CHARS`, `PDF_MAGIC`, `_extract_pdf_text`, `_extract_plain_text`, `extract_text`), `app.main` (`MAX_UPLOAD_BYTES`, `MAX_DOCUMENT_CONTEXT_CHARS`, `ALLOWED_UPLOAD_EXTENSIONS`, `_build_document_context`, `_summarize_args`, `_raise_approval_value_error`, `_elapsed_ms`, `chat`, `upload`, `list_approvals`, `decide_approval`), `tests.test_api`.
+- Technologies/dependencies involved: FastAPI, Pydantic v2, `pypdf`, `python-multipart`, `pytest`, `httpx` (via `TestClient`), Python stdlib (`io`, `logging`, `time`, `datetime`, `pathlib`, `uuid`); no new dependencies added.
+
+**Testing**
+- Tests performed: `python -m pytest -v tests/test_api.py` (18 collected; run outside sandbox because `TestClient` socketpair hangs inside the Windows sandbox).
+- Results: `18 passed, 1 warning in 1.60s`.
+- Additional regression run: `python -m pytest -v tests/test_smoke.py tests/test_policies.py tests/test_middleware.py` (`147 passed, 2 skipped, 1 warning in 4.82s`; skipped tests are symlink tests in `tests/test_policies.py`).
+- Warning: upstream `langchain_core` Pydantic v1 compatibility warning on Python 3.14.
+- Untested areas: Live `pypdf` parsing on real PDF files (`pypdf` is not installed in the local Python 3.14 environment; PDF paths verified with stubbed `ingest.pypdf`) and live PostgreSQL/Groq integration.
+
+**Development Impact**
+
+Completes Member 2's FastAPI gateway, document ingestion pipeline, and human-in-the-loop approval endpoints with automated offline test coverage.
+
+**Next Steps**
+
+- Install `pypdf` / `psycopg` in the runtime environment and run end-to-end tests against live PostgreSQL and Groq services.
+- Integrate `/upload` and `/approvals` flows in `ui/dashboard.py` (Member 4).

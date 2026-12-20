@@ -21,3 +21,15 @@ SELECT
         ELSE '***'::text
     END AS email_masked
 FROM customers;
+
+-- Admin customer view: exposes unmasked email for agent_admin_readonly only.
+-- Note: db/schema.sql does not define phone or internal_notes columns on customers.
+CREATE OR REPLACE VIEW customers_admin AS
+SELECT
+    id,
+    name,
+    email,
+    city,
+    balance,
+    plan
+FROM customers;

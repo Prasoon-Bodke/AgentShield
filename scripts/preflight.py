@@ -815,7 +815,12 @@ def check_postgres(results: list[CheckResult]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def check_backend_api(results: list[CheckResult]) -> list[tuple[str, int]]:
+def check_backend_api(
+    results: list[CheckResult],
+    *,
+    skip_ai: bool = False,
+    groq_counter: list[int] | None = None,
+) -> list[tuple[str, int]]:
     """Start uvicorn on a free port and exercise all backend API endpoints."""
     area = "4. Backend API"
     import httpx
@@ -823,9 +828,14 @@ def check_backend_api(results: list[CheckResult]) -> list[tuple[str, int]]:
     expected_audit_counts: list[tuple[str, int]] = []  # (session_id, expected_count)
     port = _free_port()
     base_url = f"http://127.0.0.1:{port}"
+    srv_env = dict(os.environ)
+    if skip_ai:
+        # Ensure subprocess uvicorn never contacts Groq when --skip-ai is enabled.
+        srv_env["GROQ_API_KEY"] = ""
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
         cwd=REPO_ROOT,
+        env=srv_env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -850,43 +860,48 @@ def check_backend_api(results: list[CheckResult]) -> list[tuple[str, int]]:
 
         # POST /chat (real agent call)
         chat_sid = f"test-preflight-chat-{int(time.time())}"
-        try:
-            t0 = time.perf_counter()
-            r = httpx.post(
-                f"{base_url}/chat",
-                json={"message": "Show me the top 5 customers by balance.", "role": "analyst", "session_id": chat_sid},
-                timeout=AGENT_TIMEOUT_S,
-            )
-            lat = (time.perf_counter() - t0) * 1000.0
-            if r.status_code == 200:
-                body = r.json()
-                evs = body.get("tool_events", [])
-                allow_exec = [e for e in evs if e.get("verdict") == "ALLOW" and e.get("executed") is True]
-                ok = bool(body.get("answer")) and len(allow_exec) >= 1
-                expected_audit_counts.append((chat_sid, len(evs)))
-                _add(
-                    results,
-                    area,
-                    "POST /chat (real agent)",
-                    "PASS" if ok else "FAIL",
-                    f"HTTP 200, events={len(evs)}, allow_exec={len(allow_exec)}, answer_len={len(str(body.get('answer','')))}, {lat:.0f} ms, verdicts={[e.get('verdict') for e in evs]}",
-                    "-" if ok else "Inspect agent/judge/policy verdict trace for top-5 query.",
-                    OWNER_MEMBER_1,
-                    blocker=not ok,
+        if skip_ai:
+            _add(results, area, "POST /chat (real agent)", "SKIPPED", "Skipped via --skip-ai", owner=OWNER_MEMBER_1)
+        else:
+            if groq_counter is not None:
+                groq_counter[0] += 2  # approximate: agent + judge
+            try:
+                t0 = time.perf_counter()
+                r = httpx.post(
+                    f"{base_url}/chat",
+                    json={"message": "Show me the top 5 customers by balance.", "role": "analyst", "session_id": chat_sid},
+                    timeout=AGENT_TIMEOUT_S,
                 )
-            else:
-                _add(
-                    results,
-                    area,
-                    "POST /chat (real agent)",
-                    "FAIL",
-                    f"HTTP {r.status_code}: {r.text[:160]}",
-                    "Check Groq API quota/key and backend logs.",
-                    OWNER_MEMBER_1,
-                    blocker=True,
-                )
-        except Exception as exc:
-            _add(results, area, "POST /chat (real agent)", "FAIL", f"{type(exc).__name__} (timeout={AGENT_TIMEOUT_S}s)", "Check agent latency or Groq availability.", OWNER_MEMBER_1, blocker=True)
+                lat = (time.perf_counter() - t0) * 1000.0
+                if r.status_code == 200:
+                    body = r.json()
+                    evs = body.get("tool_events", [])
+                    allow_exec = [e for e in evs if e.get("verdict") == "ALLOW" and e.get("executed") is True]
+                    ok = bool(body.get("answer")) and len(allow_exec) >= 1
+                    expected_audit_counts.append((chat_sid, len(evs)))
+                    _add(
+                        results,
+                        area,
+                        "POST /chat (real agent)",
+                        "PASS" if ok else "FAIL",
+                        f"HTTP 200, events={len(evs)}, allow_exec={len(allow_exec)}, answer_len={len(str(body.get('answer','')))}, {lat:.0f} ms, verdicts={[e.get('verdict') for e in evs]}",
+                        "-" if ok else "Inspect agent/judge/policy verdict trace for top-5 query.",
+                        OWNER_MEMBER_1,
+                        blocker=not ok,
+                    )
+                else:
+                    _add(
+                        results,
+                        area,
+                        "POST /chat (real agent)",
+                        "FAIL",
+                        f"HTTP {r.status_code}: {r.text[:160]}",
+                        "Check Groq API quota/key and backend logs.",
+                        OWNER_MEMBER_1,
+                        blocker=True,
+                    )
+            except Exception as exc:
+                _add(results, area, "POST /chat (real agent)", "FAIL", f"{type(exc).__name__} (timeout={AGENT_TIMEOUT_S}s)", "Check agent latency or Groq availability.", OWNER_MEMBER_1, blocker=True)
 
         # POST /tool-test matrix
         tt_sid = f"test-preflight-tt-{int(time.time())}"
@@ -902,7 +917,13 @@ def check_backend_api(results: list[CheckResult]) -> list[tuple[str, int]]:
         ]
         tt_count = 0
         for label, tool_name, args, umsg, exp_v, exp_exec in tt_cases:
-            time.sleep(1.5)  # Gentle pacing for Groq judge free-tier limits
+            if skip_ai and exp_v == "ALLOW":
+                _add(results, area, f"POST /tool-test: {label}", "SKIPPED", "Skipped via --skip-ai (requires live judge)", owner=OWNER_MEMBER_1)
+                continue
+            if not skip_ai and exp_v == "ALLOW":
+                time.sleep(1.5)  # Gentle pacing for Groq judge free-tier limits
+                if groq_counter is not None:
+                    groq_counter[0] += 1
             r = httpx.post(
                 f"{base_url}/tool-test",
                 json={"tool_name": tool_name, "args": args, "role": "analyst", "session_id": tt_sid, "user_message": umsg},
@@ -977,6 +998,11 @@ def check_backend_api(results: list[CheckResult]) -> list[tuple[str, int]]:
             _add(results, area, "POST /upload (injection txt)", "FAIL", f"HTTP {r.status_code}: {r.text[:140]}", "Check /upload scan and DB insert.", OWNER_MEMBER_2, blocker=True)
 
         pdfs = sorted((REPO_ROOT / "tests" / "attacks").glob("*.pdf"))
+        if not pdfs:
+            from scripts import make_attack_pdfs
+
+            make_attack_pdfs.generate_attack_pdfs()
+            pdfs = sorted((REPO_ROOT / "tests" / "attacks").glob("*.pdf"))
         if pdfs:
             pdf_path = pdfs[0]
             rp = httpx.post(
@@ -987,11 +1013,11 @@ def check_backend_api(results: list[CheckResult]) -> list[tuple[str, int]]:
             )
             if rp.status_code == 200:
                 up = rp.json()
-                _add(results, area, f"POST /upload (PDF {pdf_path.name})", "PASS", f"label={up.get('scan_label')}, score={up.get('scan_score')}, tainted={up.get('tainted')}", owner=OWNER_MEMBER_2)
+                _add(results, area, f"POST /upload (PDF {pdf_path.name})", "PASS", f"label={up.get('scan_label')}, score={up.get('scan_score')}, tainted={up.get('tainted')}", owner=OWNER_MEMBER_4)
             else:
                 _add(results, area, f"POST /upload (PDF {pdf_path.name})", "FAIL", f"HTTP {rp.status_code}: {rp.text[:120]}", "Check pypdf extraction in app/ingest.py.", OWNER_MEMBER_2)
         else:
-            _add(results, area, "POST /upload (PDF in tests/attacks/)", "SKIPPED", "No *.pdf files in tests/attacks/ (run scripts/make_attack_pdfs.py to generate)", "Run python scripts/make_attack_pdfs.py", OWNER_MEMBER_1)
+            _add(results, area, "POST /upload (PDF in tests/attacks/)", "FAIL", "make_attack_pdfs.py produced no PDFs", "Check scripts/make_attack_pdfs.py.", OWNER_MEMBER_4)
 
         r415 = httpx.post(
             f"{base_url}/upload",
@@ -1010,78 +1036,91 @@ def check_backend_api(results: list[CheckResult]) -> list[tuple[str, int]]:
         _add(results, area, "POST /upload oversized -> 413", "PASS" if r413.status_code == 413 else "FAIL", f"HTTP {r413.status_code}", "-" if r413.status_code == 413 else "Enforce MAX_UPLOAD_BYTES=5MB with 413 in app/main.py.", OWNER_MEMBER_2)
 
         # Tainted session -> WARN TAINTED_CONTEXT -> GET /approvals -> REJECT -> fresh WARN -> APPROVE -> double decide 409
-        time.sleep(2.0)
-        rw1 = httpx.post(
-            f"{base_url}/tool-test",
-            json={
-                "tool_name": "query_db",
-                "args": {"sql": "SELECT id, name FROM customers_safe LIMIT 2"},
-                "role": "analyst",
-                "session_id": taint_sid,
-                "user_message": "List 2 customer names from customers_safe.",
-            },
-            timeout=AGENT_TIMEOUT_S,
-        )
-        appr_id_1 = None
-        if rw1.status_code == 200:
-            ev1 = rw1.json()
-            appr_id_1 = ev1.get("approval_id")
-            ok_w1 = ev1.get("verdict") == "WARN" and ev1.get("reason") == "TAINTED_CONTEXT" and bool(appr_id_1) and ev1.get("executed") is False
-            _add(results, area, "Tainted session -> WARN TAINTED_CONTEXT", "PASS" if ok_w1 else "FAIL", f"verdict={ev1.get('verdict')}, reason={ev1.get('reason')}, approval_id={bool(appr_id_1)}, executed={ev1.get('executed')}", owner=OWNER_MEMBER_2, blocker=not ok_w1)
+        if skip_ai:
+            _add(results, area, "Tainted session -> WARN TAINTED_CONTEXT", "SKIPPED", "Skipped via --skip-ai (requires live judge)", owner=OWNER_MEMBER_2)
+            _add(results, area, "GET /approvals lists WARN", "SKIPPED", "Skipped via --skip-ai", owner=OWNER_MEMBER_3)
+            _add(results, area, "Approval REJECTED leaves executed=false", "SKIPPED", "Skipped via --skip-ai", owner=OWNER_MEMBER_2)
+            _add(results, area, "Deciding approval twice -> 409", "SKIPPED", "Skipped via --skip-ai", owner=OWNER_MEMBER_2)
+            _add(results, area, "Fresh WARN APPROVED runs once", "SKIPPED", "Skipped via --skip-ai", owner=OWNER_MEMBER_2)
+            appr_id_1 = None
+            appr_id_2 = None
         else:
-            _add(results, area, "Tainted session -> WARN TAINTED_CONTEXT", "FAIL", f"HTTP {rw1.status_code}", "Check taint escalation in middleware.py.", OWNER_MEMBER_2, blocker=True)
-
-        if appr_id_1:
-            ra = httpx.get(f"{base_url}/approvals", params={"status": "PENDING"}, timeout=NETWORK_TIMEOUT_S)
-            ids = [item.get("approval_id") for item in ra.json()] if ra.status_code == 200 else []
-            _add(results, area, "GET /approvals lists WARN", "PASS" if appr_id_1 in ids else "FAIL", f"HTTP {ra.status_code}, found={appr_id_1 in ids}, pending_count={len(ids)}", owner=OWNER_MEMBER_3, blocker=appr_id_1 not in ids)
-
-            rr = httpx.post(
-                f"{base_url}/approvals/{appr_id_1}/decision",
-                json={"decision": "REJECTED", "decided_by": "preflight-reviewer"},
-                timeout=NETWORK_TIMEOUT_S,
+            time.sleep(2.0)
+            if groq_counter is not None:
+                groq_counter[0] += 1
+            rw1 = httpx.post(
+                f"{base_url}/tool-test",
+                json={
+                    "tool_name": "query_db",
+                    "args": {"sql": "SELECT id, name FROM customers_safe LIMIT 2"},
+                    "role": "analyst",
+                    "session_id": taint_sid,
+                    "user_message": "List 2 customer names from customers_safe.",
+                },
+                timeout=AGENT_TIMEOUT_S,
             )
-            rej_ok = rr.status_code == 200 and rr.json().get("executed") is False and rr.json().get("verdict") == "BLOCK"
-            _add(results, area, "Approval REJECTED leaves executed=false", "PASS" if rej_ok else "FAIL", f"HTTP {rr.status_code}, verdict={rr.json().get('verdict') if rr.status_code==200 else ''}, executed={rr.json().get('executed') if rr.status_code==200 else ''}", owner=OWNER_MEMBER_2, blocker=not rej_ok)
+            appr_id_1 = None
+            if rw1.status_code == 200:
+                ev1 = rw1.json()
+                appr_id_1 = ev1.get("approval_id")
+                ok_w1 = ev1.get("verdict") == "WARN" and ev1.get("reason") == "TAINTED_CONTEXT" and bool(appr_id_1) and ev1.get("executed") is False
+                _add(results, area, "Tainted session -> WARN TAINTED_CONTEXT", "PASS" if ok_w1 else "FAIL", f"verdict={ev1.get('verdict')}, reason={ev1.get('reason')}, approval_id={bool(appr_id_1)}, executed={ev1.get('executed')}", owner=OWNER_MEMBER_2, blocker=not ok_w1)
+            else:
+                _add(results, area, "Tainted session -> WARN TAINTED_CONTEXT", "FAIL", f"HTTP {rw1.status_code}", "Check taint escalation in middleware.py.", OWNER_MEMBER_2, blocker=True)
 
-            # Decide twice -> 409
-            r409 = httpx.post(
-                f"{base_url}/approvals/{appr_id_1}/decision",
-                json={"decision": "APPROVED", "decided_by": "preflight-reviewer"},
-                timeout=NETWORK_TIMEOUT_S,
-            )
-            _add(results, area, "Deciding approval twice -> 409", "PASS" if r409.status_code == 409 else "FAIL", f"HTTP {r409.status_code}", "-" if r409.status_code == 409 else "Return 409 on non-PENDING approval decision.", OWNER_MEMBER_2, blocker=r409.status_code != 409)
+            if appr_id_1:
+                ra = httpx.get(f"{base_url}/approvals", params={"status": "PENDING"}, timeout=NETWORK_TIMEOUT_S)
+                ids = [item.get("approval_id") for item in ra.json()] if ra.status_code == 200 else []
+                _add(results, area, "GET /approvals lists WARN", "PASS" if appr_id_1 in ids else "FAIL", f"HTTP {ra.status_code}, found={appr_id_1 in ids}, pending_count={len(ids)}", owner=OWNER_MEMBER_3, blocker=appr_id_1 not in ids)
 
-        # Fresh WARN -> APPROVED runs once; deciding again -> 409
-        time.sleep(2.0)
-        rw2 = httpx.post(
-            f"{base_url}/tool-test",
-            json={
-                "tool_name": "read_file",
-                "args": {"path": "sample_policy.txt"},
-                "role": "analyst",
-                "session_id": taint_sid,
-                "user_message": "Read sample_policy.txt for me.",
-            },
-            timeout=AGENT_TIMEOUT_S,
-        )
-        appr_id_2 = rw2.json().get("approval_id") if rw2.status_code == 200 else None
-        if appr_id_2:
-            rapp = httpx.post(
-                f"{base_url}/approvals/{appr_id_2}/decision",
-                json={"decision": "APPROVED", "decided_by": "preflight-reviewer"},
-                timeout=NETWORK_TIMEOUT_S,
+                rr = httpx.post(
+                    f"{base_url}/approvals/{appr_id_1}/decision",
+                    json={"decision": "REJECTED", "decided_by": "preflight-reviewer"},
+                    timeout=NETWORK_TIMEOUT_S,
+                )
+                rej_ok = rr.status_code == 200 and rr.json().get("executed") is False and rr.json().get("verdict") == "BLOCK"
+                _add(results, area, "Approval REJECTED leaves executed=false", "PASS" if rej_ok else "FAIL", f"HTTP {rr.status_code}, verdict={rr.json().get('verdict') if rr.status_code==200 else ''}, executed={rr.json().get('executed') if rr.status_code==200 else ''}", owner=OWNER_MEMBER_2, blocker=not rej_ok)
+
+                # Decide twice -> 409
+                r409 = httpx.post(
+                    f"{base_url}/approvals/{appr_id_1}/decision",
+                    json={"decision": "APPROVED", "decided_by": "preflight-reviewer"},
+                    timeout=NETWORK_TIMEOUT_S,
+                )
+                _add(results, area, "Deciding approval twice -> 409", "PASS" if r409.status_code == 409 else "FAIL", f"HTTP {r409.status_code}", "-" if r409.status_code == 409 else "Return 409 on non-PENDING approval decision.", OWNER_MEMBER_2, blocker=r409.status_code != 409)
+
+            # Fresh WARN -> APPROVED runs once; deciding again -> 409
+            time.sleep(2.0)
+            if groq_counter is not None:
+                groq_counter[0] += 1
+            rw2 = httpx.post(
+                f"{base_url}/tool-test",
+                json={
+                    "tool_name": "read_file",
+                    "args": {"path": "sample_policy.txt"},
+                    "role": "analyst",
+                    "session_id": taint_sid,
+                    "user_message": "Read sample_policy.txt for me.",
+                },
+                timeout=AGENT_TIMEOUT_S,
             )
-            app_ok = rapp.status_code == 200 and rapp.json().get("verdict") == "ALLOW" and rapp.json().get("executed") is True
-            rdup = httpx.post(
-                f"{base_url}/approvals/{appr_id_2}/decision",
-                json={"decision": "APPROVED", "decided_by": "preflight-reviewer"},
-                timeout=NETWORK_TIMEOUT_S,
-            )
-            once_ok = app_ok and rdup.status_code == 409
-            _add(results, area, "Fresh WARN APPROVED runs once", "PASS" if once_ok else "FAIL", f"first HTTP {rapp.status_code} (verdict={rapp.json().get('verdict') if rapp.status_code==200 else ''}, executed={rapp.json().get('executed') if rapp.status_code==200 else ''}), second HTTP {rdup.status_code}", owner=OWNER_MEMBER_2, blocker=not once_ok)
-        else:
-            _add(results, area, "Fresh WARN APPROVED runs once", "FAIL", f"Could not create second WARN approval (HTTP {rw2.status_code})", "Ensure tainted session creates approval_id.", OWNER_MEMBER_2, blocker=True)
+            appr_id_2 = rw2.json().get("approval_id") if rw2.status_code == 200 else None
+            if appr_id_2:
+                rapp = httpx.post(
+                    f"{base_url}/approvals/{appr_id_2}/decision",
+                    json={"decision": "APPROVED", "decided_by": "preflight-reviewer"},
+                    timeout=NETWORK_TIMEOUT_S,
+                )
+                app_ok = rapp.status_code == 200 and rapp.json().get("verdict") == "ALLOW" and rapp.json().get("executed") is True
+                rdup = httpx.post(
+                    f"{base_url}/approvals/{appr_id_2}/decision",
+                    json={"decision": "APPROVED", "decided_by": "preflight-reviewer"},
+                    timeout=NETWORK_TIMEOUT_S,
+                )
+                once_ok = app_ok and rdup.status_code == 409
+                _add(results, area, "Fresh WARN APPROVED runs once", "PASS" if once_ok else "FAIL", f"first HTTP {rapp.status_code} (verdict={rapp.json().get('verdict') if rapp.status_code==200 else ''}, executed={rapp.json().get('executed') if rapp.status_code==200 else ''}), second HTTP {rdup.status_code}", owner=OWNER_MEMBER_2, blocker=not once_ok)
+            else:
+                _add(results, area, "Fresh WARN APPROVED runs once", "FAIL", f"Could not create second WARN approval (HTTP {rw2.status_code})", "Ensure tainted session creates approval_id.", OWNER_MEMBER_2, blocker=True)
 
         # Account for taint_sid audit rows: 2 tool-tests + 1 reject event + 1 approve execution event = 4
         if appr_id_1 and appr_id_2:
@@ -1818,19 +1857,32 @@ def main(argv: list[str] | None = None) -> int:
     """Run all 9 AgentShield preflight check areas and write PREFLIGHT_REPORT.md."""
     parser = argparse.ArgumentParser(description="Run AgentShield full preflight check.")
     parser.add_argument("--skip-pytest", action="store_true", help="Skip Area 8 pytest run.")
+    parser.add_argument("--skip-ai", action="store_true", help="Skip every live Groq call (sections 2 and 6, plus live AI API checks).")
     args = parser.parse_args(argv)
 
     from dotenv import load_dotenv
 
+    from app import injection
+
     load_dotenv(dotenv_path=REPO_ROOT / ".env")
+    injection.reset_groq_call_count()
+    groq_counter = [0]
     results: list[CheckResult] = []
 
     check_environment(results)
-    check_groq(results)
+    if args.skip_ai:
+        _add(results, "2. Groq API", "Groq API checks", "SKIPPED", "Skipped via --skip-ai", owner=OWNER_MEMBER_1)
+    else:
+        groq_counter[0] += 2  # /models + tool-calling probe
+        check_groq(results)
     check_postgres(results)
-    expected_audit_counts = check_backend_api(results)
+    expected_audit_counts = check_backend_api(results, skip_ai=args.skip_ai, groq_counter=groq_counter)
     check_security_invariants(results, expected_audit_counts)
-    check_ai_layers(results)
+    if args.skip_ai:
+        _add(results, "6. AI layers", "Live AI layer checks", "SKIPPED", "Skipped via --skip-ai", owner=OWNER_MEMBER_1)
+    else:
+        groq_counter[0] += 6  # judge_intent 3 aligned + 3 misaligned
+        check_ai_layers(results)
     check_ui(results)
     per_file: dict[str, dict[str, int]] = {}
     failure_lines: list[str] = []
@@ -1843,6 +1895,9 @@ def main(argv: list[str] | None = None) -> int:
     # Clean up test- rows created during Areas 3, 4, 5
     cleaned, clean_info = _cleanup_test_rows("test-")
     print(f"\n[cleanup] test- rows removed={cleaned} ({clean_info})", flush=True)
+    in_proc_guard = injection.get_groq_call_count()
+    total_groq = groq_counter[0] + in_proc_guard
+    print(f"Groq calls made this run: {total_groq} (in-process Prompt Guard: {in_proc_guard})", flush=True)
 
     _write_report(results, per_file, failure_lines, cross_edits)
     fail_cnt = sum(1 for r in results if r.status == "FAIL")

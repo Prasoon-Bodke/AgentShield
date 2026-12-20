@@ -12,13 +12,16 @@ from dotenv import load_dotenv
 
 try:
     import psycopg
+    from psycopg import sql as pg_sql
     from psycopg.rows import dict_row
 except ImportError:  # pragma: no cover - allows import when driver is absent
     psycopg = None  # type: ignore[assignment]
+    pg_sql = None  # type: ignore[assignment]
     dict_row = None  # type: ignore[assignment]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONNECT_TIMEOUT_SECONDS = 10
+ALLOWED_LOCAL_ROLES: frozenset[str] = frozenset({"agent_readonly", "agent_writer"})
 
 TABLE_PRIVILEGES: tuple[str, ...] = (
     "SELECT",
@@ -376,7 +379,9 @@ def _probe_role_capabilities(
         try:
             with conn.cursor() as cur:
                 if set_local_role is not None:
-                    cur.execute(f"SET LOCAL ROLE {set_local_role}")
+                    if set_local_role not in ALLOWED_LOCAL_ROLES:
+                        raise PrivilegeCheckError(f"Disallowed local role: {set_local_role!r}")
+                    cur.execute(pg_sql.SQL("SET LOCAL ROLE {}").format(pg_sql.Identifier(set_local_role)))
                 for op_name, sql in ROLE_PROBE_SQL:
                     cur.execute("SAVEPOINT priv_probe")
                     try:

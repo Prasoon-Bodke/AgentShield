@@ -225,7 +225,7 @@ def run_readonly_query(sql: str, max_rows: int = DEFAULT_MAX_ROWS) -> list[dict[
             try:
                 conn.read_only = True
                 with conn.cursor() as cur:
-                    cur.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
+                    cur.execute("SELECT set_config('statement_timeout', %s, true)", (str(STATEMENT_TIMEOUT_MS),))
                     cur.execute("SET LOCAL transaction_read_only = on")
                     cur.execute(validated_sql)
                     raw_rows = cur.fetchmany(validated_max_rows)

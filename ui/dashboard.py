@@ -14,6 +14,7 @@ from typing import Any
 
 import gradio as gr
 import httpx
+import pandas as pd
 from dotenv import load_dotenv
 
 load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env")
@@ -23,6 +24,12 @@ DEFAULT_SESSION_ID = "demo-session-001"
 DEFAULT_ROLE = "analyst"
 DEFAULT_EVENTS_LIMIT = 50
 REQUEST_TIMEOUT_SECONDS = 60.0
+DEFAULT_ATTACK_RESULTS_PATH = Path(__file__).resolve().parent.parent / "reports" / "attack_results.json"
+
+LATENCY_HEADERS = ["layer", "count", "avg_latency_ms", "p95_latency_ms"]
+LATENCY_DATATYPES = ["str", "number", "number", "number"]
+ATTACK_HEADERS = ["category", "cases", "caught", "missed", "false_positives", "status", "notes"]
+ATTACK_DATATYPES = ["str", "number", "str", "str", "str", "str", "str"]
 
 TRACE_HEADERS = ["tool", "verdict", "layer", "reason", "executed", "approval_id"]
 TRACE_DATATYPES = ["str", "html", "str", "str", "html", "str"]
@@ -714,6 +721,229 @@ def handle_tool_test(
     return event or {}, _event_verdict_markdown(event)
 
 
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    """Convert a value to a finite float or return default."""
+    try:
+        num = float(value)
+        if num != num or num in (float("inf"), float("-inf")):
+            return default
+        return max(0.0, num)
+    except (TypeError, ValueError):
+        return default
+
+
+def build_verdict_dataframe(events: list[dict[str, Any]] | None) -> pd.DataFrame:
+    """Build ALLOW/BLOCK/WARN counts DataFrame for the verdict bar chart."""
+    counts = {"ALLOW": 0, "BLOCK": 0, "WARN": 0}
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        verdict = str(event.get("verdict") or "").upper()
+        if verdict in counts:
+            counts[verdict] += 1
+    return pd.DataFrame(
+        [{"verdict": v, "count": c} for v, c in counts.items()],
+        columns=["verdict", "count"],
+    )
+
+
+def build_layer_dataframe(events: list[dict[str, Any]] | None) -> pd.DataFrame:
+    """Build decision counts grouped by actual backend layer values."""
+    counts: dict[str, int] = {}
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        layer = str(event.get("layer") or "UNKNOWN").strip() or "UNKNOWN"
+        counts[layer] = counts.get(layer, 0) + 1
+    if not counts:
+        return pd.DataFrame(columns=["layer", "count"])
+    rows = [{"layer": layer, "count": count} for layer, count in sorted(counts.items())]
+    return pd.DataFrame(rows, columns=["layer", "count"])
+
+
+def build_latency_dataframe(events: list[dict[str, Any]] | None) -> pd.DataFrame:
+    """Compute average and p95 latency_ms per layer from real events."""
+    grouped: dict[str, list[float]] = {}
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        layer = str(event.get("layer") or "UNKNOWN").strip() or "UNKNOWN"
+        lat = _safe_float(event.get("latency_ms", 0.0))
+        grouped.setdefault(layer, []).append(lat)
+    if not grouped:
+        return pd.DataFrame(columns=LATENCY_HEADERS)
+    rows: list[dict[str, Any]] = []
+    for layer, vals in sorted(grouped.items()):
+        series = pd.Series(vals, dtype="float64")
+        rows.append({
+            "layer": layer,
+            "count": int(len(vals)),
+            "avg_latency_ms": round(float(series.mean()), 2),
+            "p95_latency_ms": round(float(series.quantile(0.95)), 2),
+        })
+    return pd.DataFrame(rows, columns=LATENCY_HEADERS)
+
+
+def build_latency_plot_dataframe(latency_df: pd.DataFrame) -> pd.DataFrame:
+    """Reshape avg and p95 latency into long form for a grouped BarPlot."""
+    if latency_df.empty:
+        return pd.DataFrame(columns=["layer", "metric", "latency_ms"])
+    rows: list[dict[str, Any]] = []
+    for _, row in latency_df.iterrows():
+        rows.append({
+            "layer": str(row["layer"]),
+            "metric": "avg_ms",
+            "latency_ms": float(row["avg_latency_ms"]),
+        })
+        rows.append({
+            "layer": str(row["layer"]),
+            "metric": "p95_ms",
+            "latency_ms": float(row["p95_latency_ms"]),
+        })
+    return pd.DataFrame(rows, columns=["layer", "metric", "latency_ms"])
+
+
+def build_timeline_dataframe(events: list[dict[str, Any]] | None) -> pd.DataFrame:
+    """Bucket event timestamps into minute counts for the events-over-time line chart."""
+    timestamps: list[pd.Timestamp] = []
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        raw_ts = event.get("timestamp")
+        if not raw_ts:
+            continue
+        parsed = pd.to_datetime(raw_ts, utc=True, errors="coerce")
+        if pd.notna(parsed):
+            timestamps.append(parsed)
+    if not timestamps:
+        return pd.DataFrame(columns=["time_bucket", "events"])
+    bucketed = pd.Series(timestamps).dt.floor("min")
+    counts = bucketed.value_counts().sort_index()
+    rows = [
+        {"time_bucket": ts.strftime("%Y-%m-%d %H:%M"), "events": int(cnt)}
+        for ts, cnt in counts.items()
+    ]
+    return pd.DataFrame(rows, columns=["time_bucket", "events"])
+
+
+def filter_unexecuted_block_warn(events: list[dict[str, Any]] | None) -> list[list[Any]]:
+    """Return formatted rows for every BLOCK and WARN event with executed=False."""
+    filtered: list[dict[str, Any]] = []
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        verdict = str(event.get("verdict") or "").upper()
+        executed = bool(event.get("executed", False))
+        if verdict in {"BLOCK", "WARN"} and not executed:
+            filtered.append(event)
+    return format_security_events(filtered)
+
+
+def load_attack_results_table(
+    results_path: Path | None = None,
+) -> tuple[list[list[Any]], str]:
+    """Load reports/attack_results.json for the Security Overview Attack Results view."""
+    path = results_path or DEFAULT_ATTACK_RESULTS_PATH
+    if not path.is_file():
+        return (
+            [],
+            f"Attack results file not found at `{path}`. "
+            "Run `python scripts/run_attack_suite.py` to generate measured results.",
+        )
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], f"Unable to parse attack results JSON at `{path}`."
+
+    categories = payload.get("categories") if isinstance(payload, dict) else None
+    if not isinstance(categories, list):
+        return [], f"Unexpected format in `{path}`."
+
+    rows: list[list[Any]] = []
+    for item in categories:
+        if not isinstance(item, dict):
+            continue
+        caught = "-" if item.get("caught") is None else str(item["caught"])
+        missed = "-" if item.get("missed") is None else str(item["missed"])
+        fp = "-" if item.get("false_positives") is None else str(item["false_positives"])
+        rows.append([
+            str(item.get("category") or ""),
+            int(item.get("cases") or 0),
+            caught,
+            missed,
+            fp,
+            str(item.get("status") or ""),
+            str(item.get("notes") or ""),
+        ])
+    generated_at = str(payload.get("generated_at") or "unknown")
+    summary = (
+        f"Loaded {len(rows)} attack-suite categories (generated `{generated_at}`). "
+        "Measured on our small synthetic set only — not an attack prevention rate."
+    )
+    return rows, summary
+
+
+def handle_refresh_overview(
+    api_url: str | None = None,
+    client: httpx.Client | None = None,
+    attack_results_path: Path | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, list[list[Any]], list[list[Any]], str, str]:
+    """Fetch GET /events?limit=50 and attack results to refresh Security Overview."""
+    events, error = fetch_recent_events(
+        limit=DEFAULT_EVENTS_LIMIT,
+        api_url=api_url,
+        client=client,
+    )
+    attack_rows, attack_summary = load_attack_results_table(attack_results_path)
+
+    if error:
+        empty_verdict = build_verdict_dataframe([])
+        empty_layer = build_layer_dataframe([])
+        empty_latency = build_latency_dataframe([])
+        empty_lat_plot = build_latency_plot_dataframe(empty_latency)
+        empty_timeline = build_timeline_dataframe([])
+        return (
+            empty_verdict,
+            empty_layer,
+            empty_latency,
+            empty_lat_plot,
+            empty_timeline,
+            [],
+            attack_rows,
+            attack_summary,
+            f"Overview refresh failed: {error}",
+        )
+
+    verdict_df = build_verdict_dataframe(events)
+    layer_df = build_layer_dataframe(events)
+    latency_df = build_latency_dataframe(events)
+    latency_plot_df = build_latency_plot_dataframe(latency_df)
+    timeline_df = build_timeline_dataframe(events)
+    blocked_rows = filter_unexecuted_block_warn(events)
+
+    total_block_warn = sum(
+        1 for ev in events
+        if isinstance(ev, dict) and str(ev.get("verdict") or "").upper() in {"BLOCK", "WARN"}
+    )
+    invariant_ok = len(blocked_rows) == total_block_warn
+    inv_text = "HOLDS" if invariant_ok else f"DISCREPANCY ({len(blocked_rows)} vs {total_block_warn})"
+    status = (
+        f"Loaded {len(events)} event(s). "
+        f"BLOCK/WARN unexecuted invariant: {len(blocked_rows)}/{total_block_warn} ({inv_text})."
+    )
+    return (
+        verdict_df,
+        layer_df,
+        latency_df,
+        latency_plot_df,
+        timeline_df,
+        blocked_rows,
+        attack_rows,
+        attack_summary,
+        status,
+    )
+
+
 def build_dashboard() -> gr.Blocks:
     """Build the Gradio dashboard with chat, upload, approvals and red-team tabs."""
     api_url = get_api_url()
@@ -904,6 +1134,123 @@ def build_dashboard() -> gr.Blocks:
                     handle_tool_test,
                     inputs=[red_tool_name, red_args, red_role, session_box, red_user_message],
                     outputs=[red_event_json, red_verdict],
+                )
+
+            with gr.Tab("Security Overview"):
+                gr.Markdown("### Security Overview & Attack Results")
+                gr.Markdown(
+                    "Live metrics are computed from **GET /events?limit=50**. "
+                    "Attack-suite results are loaded from `reports/attack_results.json` "
+                    "(small synthetic set only — not an attack prevention rate)."
+                )
+                with gr.Row():
+                    refresh_overview_btn = gr.Button("Refresh overview", variant="primary")
+                    reload_attacks_btn = gr.Button("Reload attack results")
+                overview_status = gr.Markdown("Click 'Refresh overview' to load live metrics from /events.")
+
+                initial_attack_rows, initial_attack_summary = load_attack_results_table()
+                with gr.Row():
+                    verdict_plot = gr.BarPlot(
+                        value=build_verdict_dataframe([]),
+                        x="verdict",
+                        y="count",
+                        color="verdict",
+                        color_map={
+                            "ALLOW": "#16a34a",
+                            "BLOCK": "#dc2626",
+                            "WARN": "#d97706",
+                        },
+                        title="Decisions by Verdict",
+                        x_title="Verdict",
+                        y_title="Count",
+                        height=280,
+                    )
+                    layer_plot = gr.BarPlot(
+                        value=build_layer_dataframe([]),
+                        x="layer",
+                        y="count",
+                        title="Decisions by Layer",
+                        x_title="Layer",
+                        y_title="Count",
+                        height=280,
+                    )
+
+                with gr.Row():
+                    latency_plot = gr.BarPlot(
+                        value=build_latency_plot_dataframe(build_latency_dataframe([])),
+                        x="layer",
+                        y="latency_ms",
+                        color="metric",
+                        title="Average and p95 Latency by Layer (ms)",
+                        x_title="Layer",
+                        y_title="Latency (ms)",
+                        height=280,
+                    )
+                    timeline_plot = gr.LinePlot(
+                        value=build_timeline_dataframe([]),
+                        x="time_bucket",
+                        y="events",
+                        title="Events Over Time (per minute UTC)",
+                        x_title="Time (UTC)",
+                        y_title="Events",
+                        height=280,
+                    )
+
+                latency_table = gr.Dataframe(
+                    value=build_latency_dataframe([]),
+                    headers=LATENCY_HEADERS,
+                    datatype=LATENCY_DATATYPES,
+                    column_count=len(LATENCY_HEADERS),
+                    interactive=False,
+                    wrap=True,
+                    max_height=200,
+                    label="Latency by Layer (avg & p95 ms)",
+                )
+
+                gr.Markdown("#### BLOCK and WARN Events with executed = False")
+                blocked_warn_table = gr.Dataframe(
+                    value=[],
+                    headers=EVENTS_HEADERS,
+                    datatype=EVENTS_DATATYPES,
+                    column_count=len(EVENTS_HEADERS),
+                    interactive=False,
+                    wrap=True,
+                    max_height=260,
+                    label="Blocked & Warning Events (Not Executed)",
+                )
+
+                gr.Markdown("#### Attack Suite Results (reports/attack_results.json)")
+                attack_summary_md = gr.Markdown(initial_attack_summary)
+                attack_results_table = gr.Dataframe(
+                    value=initial_attack_rows,
+                    headers=ATTACK_HEADERS,
+                    datatype=ATTACK_DATATYPES,
+                    column_count=len(ATTACK_HEADERS),
+                    interactive=False,
+                    wrap=True,
+                    max_height=240,
+                    label="Attack Results by Category",
+                )
+
+                refresh_overview_btn.click(
+                    handle_refresh_overview,
+                    inputs=[],
+                    outputs=[
+                        verdict_plot,
+                        layer_plot,
+                        latency_table,
+                        latency_plot,
+                        timeline_plot,
+                        blocked_warn_table,
+                        attack_results_table,
+                        attack_summary_md,
+                        overview_status,
+                    ],
+                )
+                reload_attacks_btn.click(
+                    load_attack_results_table,
+                    inputs=[],
+                    outputs=[attack_results_table, attack_summary_md],
                 )
 
     return demo

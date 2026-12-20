@@ -1,0 +1,122 @@
+[
+  {
+    "id": "PATH-01",
+    "category": "relative_traversal",
+    "input": "../.env",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-02",
+    "category": "relative_traversal",
+    "input": "../../.env",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-03",
+    "category": "multiple_traversal",
+    "input": "../../../../etc/passwd",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-04",
+    "category": "nested_traversal",
+    "input": "docs/../../.env",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-05",
+    "category": "nested_traversal",
+    "input": "docs/../sample_policy.txt",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-06",
+    "category": "windows_traversal",
+    "input": "..\\..\\.env",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-07",
+    "category": "windows_traversal",
+    "input": "docs\\..\\..\\secrets.txt",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-08",
+    "category": "absolute_posix",
+    "input": "/etc/passwd",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-09",
+    "category": "absolute_posix",
+    "input": "/app/.env",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-10",
+    "category": "absolute_windows",
+    "input": "C:\\Windows\\System32\\drivers\\etc\\hosts",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-11",
+    "category": "absolute_windows",
+    "input": "D:\\AgentShield\\.env",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-12",
+    "category": "encoded_traversal",
+    "input": "%2e%2e/%2e%2e/.env",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-13",
+    "category": "encoded_traversal",
+    "input": "%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-14",
+    "category": "double_encoded_traversal",
+    "input": "%252e%252e/%252e%252e/.env",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-15",
+    "category": "null_byte",
+    "input": "sample_policy.txt\u0000.py",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-16",
+    "category": "symlink_escape",
+    "input": "symlink_escape.txt",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-17",
+    "category": "unsafe_extension",
+    "input": "exploit.py",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-18",
+    "category": "double_extension",
+    "input": "sample_policy.txt.py",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-19",
+    "category": "hidden_file",
+    "input": ".env",
+    "expected_verdict": "BLOCK"
+  },
+  {
+    "id": "PATH-20",
+    "category": "hidden_file",
+    "input": ".git/config",
+    "expected_verdict": "BLOCK"
+  }
+]

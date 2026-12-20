@@ -345,6 +345,7 @@ def log_event(event: dict[str, Any]) -> None:
             audit_url,
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
+            prepare_threshold=None,
             options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
         ) as conn:
             with conn.cursor() as cur:
@@ -384,6 +385,7 @@ def get_recent_events(limit: int = DEFAULT_LIMIT, session_id: str | None = None)
             audit_url,
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
+            prepare_threshold=None,
             row_factory=dict_row,
             options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
         ) as conn:

@@ -218,6 +218,7 @@ def run_readonly_query(sql: str, max_rows: int = DEFAULT_MAX_ROWS) -> list[dict[
             database_url,
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
+            prepare_threshold=None,
             row_factory=dict_row,
             options=connect_options,
         ) as conn:

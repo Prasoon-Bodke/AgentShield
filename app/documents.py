@@ -175,6 +175,7 @@ def save_document(
             audit_url,
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
+            prepare_threshold=None,
         ) as conn:
             with conn.cursor() as cur:
                 cur.execute(_INSERT_DOCUMENT_SQL, params)
@@ -212,6 +213,7 @@ def get_documents(session_id: str, doc_ids: list[str]) -> list[dict]:
             audit_url,
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
+            prepare_threshold=None,
             row_factory=dict_row,
         ) as conn:
             try:

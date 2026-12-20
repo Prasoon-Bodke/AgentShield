@@ -259,6 +259,7 @@ def create_approval(
             audit_url,
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
+            prepare_threshold=None,
             options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
         ) as conn:
             with conn.cursor() as cur:
@@ -290,6 +291,7 @@ def list_approvals(status: str = "PENDING") -> list[dict]:
             audit_url,
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
+            prepare_threshold=None,
             row_factory=dict_row,
             options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
         ) as conn:
@@ -327,6 +329,7 @@ def get_approval(approval_id: str) -> dict | None:
             audit_url,
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
+            prepare_threshold=None,
             row_factory=dict_row,
             options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
         ) as conn:
@@ -371,6 +374,7 @@ def decide(approval_id: str, decision: str, decided_by: str) -> dict:
             audit_url,
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
+            prepare_threshold=None,
             row_factory=dict_row,
             options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
         ) as conn:
@@ -413,6 +417,7 @@ def mark_executed(approval_id: str) -> bool:
             audit_url,
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             autocommit=False,
+            prepare_threshold=None,
             row_factory=dict_row,
             options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
         ) as conn:

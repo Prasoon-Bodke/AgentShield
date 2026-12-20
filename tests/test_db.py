@@ -1123,3 +1123,122 @@ def test_guarded_call_when_supabase_down_or_slow_returns_verdict(
     assert ev_warn["executed"] is False
     assert ev_warn["approval_id"] is None
     assert ev_warn["error"] is not None
+
+
+# ---------------------------------------------------------------------------
+# Pooler prepared-statement safety (prepare_threshold=None)
+# ---------------------------------------------------------------------------
+
+
+def _make_kwarg_capturing_psycopg(captured: list[dict[str, Any]], rows: list[dict[str, Any]] | None = None):
+    """Build a minimal fake psycopg module recording kwargs passed to connect()."""
+
+    class _FakeCur:
+        def __enter__(self) -> _FakeCur:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def execute(self, sql: Any, params: Any = None) -> None:
+            return None
+
+        def fetchmany(self, n: int) -> list[dict[str, Any]]:
+            return list(rows or [])
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            return list(rows or [])
+
+        def fetchone(self) -> dict[str, Any] | None:
+            return None
+
+    class _FakeConn:
+        def __init__(self) -> None:
+            self.read_only = False
+
+        def __enter__(self) -> _FakeConn:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def cursor(self) -> _FakeCur:
+            return _FakeCur()
+
+        def commit(self) -> None:
+            return None
+
+        def rollback(self) -> None:
+            return None
+
+    def _connect(url: str, **kwargs: Any) -> _FakeConn:
+        captured.append(dict(kwargs))
+        return _FakeConn()
+
+    return types.SimpleNamespace(
+        connect=_connect,
+        Error=FakePsycopgError,
+        OperationalError=FakeOperationalError,
+        errors=types.SimpleNamespace(),
+    )
+
+
+def test_database_disables_prepared_statements(monkeypatch: pytest.MonkeyPatch) -> None:
+    """app.database.run_readonly_query passes prepare_threshold=None for pooler safety."""
+    from app import database
+
+    captured: list[dict[str, Any]] = []
+    monkeypatch.setenv("DATABASE_URL", "postgresql://agent_readonly:fake@db.invalid:5432/postgres")
+    monkeypatch.setattr(database, "psycopg", _make_kwarg_capturing_psycopg(captured))
+    database.run_readonly_query("SELECT id FROM customers_safe LIMIT 1")
+    assert captured and captured[0].get("prepare_threshold") is None
+
+
+def test_audit_disables_prepared_statements(monkeypatch: pytest.MonkeyPatch) -> None:
+    """app.audit passes prepare_threshold=None for both write and read connections."""
+    from app import audit
+
+    captured: list[dict[str, Any]] = []
+    monkeypatch.setenv("AUDIT_DATABASE_URL", FAKE_AUDIT_URL)
+    monkeypatch.setattr(audit, "psycopg", _make_kwarg_capturing_psycopg(captured))
+    audit.log_event(
+        {
+            "event_id": "test-ev-prep",
+            "session_id": "test-prep",
+            "role": "analyst",
+            "tool_name": "query_db",
+            "tool_args_summary": "sql=SELECT 1",
+            "verdict": "ALLOW",
+            "layer": "POLICY",
+            "reason": "TEST",
+            "executed": True,
+            "latency_ms": 1.0,
+        }
+    )
+    audit.get_recent_events(limit=1)
+    assert len(captured) == 2
+    assert all(c.get("prepare_threshold") is None for c in captured)
+
+
+def test_approvals_disables_prepared_statements(monkeypatch: pytest.MonkeyPatch) -> None:
+    """app.approvals passes prepare_threshold=None to psycopg.connect()."""
+    captured: list[dict[str, Any]] = []
+    monkeypatch.setenv("AUDIT_DATABASE_URL", FAKE_AUDIT_URL)
+    monkeypatch.setattr(approvals, "psycopg", _make_kwarg_capturing_psycopg(captured))
+    approvals.create_approval({"event_id": "e1"}, "query_db", {"sql": "SELECT 1"}, "analyst", "test-prep", "hi")
+    approvals.list_approvals("PENDING")
+    approvals.get_approval("a1")
+    approvals.mark_executed("a1")
+    assert len(captured) == 4
+    assert all(c.get("prepare_threshold") is None for c in captured)
+
+
+def test_documents_disables_prepared_statements(monkeypatch: pytest.MonkeyPatch) -> None:
+    """app.documents passes prepare_threshold=None for both save and get connections."""
+    captured: list[dict[str, Any]] = []
+    monkeypatch.setenv("AUDIT_DATABASE_URL", FAKE_AUDIT_URL)
+    monkeypatch.setattr(documents, "psycopg", _make_kwarg_capturing_psycopg(captured))
+    documents.save_document("test-prep", "a.txt", "hello", "CLEAN", 0.0, "ok")
+    documents.get_documents("test-prep", ["d1"])
+    assert len(captured) == 2
+    assert all(c.get("prepare_threshold") is None for c in captured)

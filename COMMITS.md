@@ -1524,3 +1524,254 @@ Gives the team a repeatable preflight verification harness before demo runs whil
 **Next Steps**
 
 - Fix the `.env` DB logins (`agent_readonly`/`agent_writer`), add `prepare_threshold=None` to the 4 DB modules, wait for Groq Prompt Guard 2 RPD reset before demo, and add `data/` to `.gitignore`.
+
+---
+
+### Commit #029 – fix(db): set prepare_threshold=None for Supabase pooler safety
+
+**Commit Details**
+- Hash: `050e1a797d371d548fdd0f166e6d1db2b148596d1f90a22f783f44ec401cd455` (`050e1a7`)
+- Date: `2026-12-20 15:00:09 +0530`
+- Author: Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- Category: `fix`
+- Message: `fix(db): set prepare_threshold=None for Supabase pooler safety`
+- Parents: `abe46e87c25e9e7da8a95234726ecc71cdd301b91f5d1427f92ebfce9ca8dcf1`
+
+**Objective**
+
+Disable psycopg server-side prepared statements on all `psycopg.connect(...)` calls so connections work safely through Supabase Supavisor / PgBouncer pooler endpoints.
+
+**Changes Implemented**
+
+- Added `prepare_threshold=None` to all 10 `psycopg.connect(...)` calls across `app/database.py` (1), `app/audit.py` (2), `app/approvals.py` (5), and `app/documents.py` (2).
+- Added 4 unit tests in `tests/test_db.py` (`test_database_disables_prepared_statements`, `test_audit_disables_prepared_statements`, `test_approvals_disables_prepared_statements`, `test_documents_disables_prepared_statements`) asserting `prepare_threshold=None`.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `app/database.py`
+- `app/audit.py`
+- `app/approvals.py`
+- `app/documents.py`
+- `tests/test_db.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `5 files changed, 129 insertions(+)`.
+- Modules/symbols affected: `app.database.run_readonly_query`, `app.audit.{log_event,get_recent_events}`, `app.approvals.{create_approval,list_approvals,get_approval,decide,mark_executed}`, `app.documents.{save_document,get_documents}`.
+- Technologies/dependencies involved: `psycopg` 3.3.10, `pytest`.
+
+**Testing**
+- Tests performed: `.venv\Scripts\python.exe -m pytest -q`
+- Results: `362 passed, 0 failed, 2 skipped in 33.71s`.
+
+**Development Impact**
+
+Eliminates prepared-statement errors on Supabase transaction/session pooler connections.
+
+**Next Steps**
+
+- Remove remaining SQL f-strings in `app/database.py` and `scripts/check_privileges.py`.
+
+---
+
+### Commit #030 – fix(sql): parameterize statement_timeout and use sql.Identifier for SET LOCAL ROLE
+
+**Commit Details**
+- Hash: `a3a2fe19efca9d8fd5de04f35c0c094214a48b1f6fd9bf654776790f306a350d` (`a3a2fe1`)
+- Date: `2026-12-20 15:01:16 +0530`
+- Author: Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- Category: `fix`
+- Message: `fix(sql): parameterize statement_timeout and use sql.Identifier for SET LOCAL ROLE`
+- Parents: `050e1a797d371d548fdd0f166e6d1db2b148596d1f90a22f783f44ec401cd455`
+
+**Objective**
+
+Eliminate the remaining SQL f-strings flagged by the preflight AST scan in `app/database.py` and `scripts/check_privileges.py`.
+
+**Changes Implemented**
+
+- `app/database.py`: replaced `f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}"` with parameterized `SELECT set_config('statement_timeout', %s, true)` passing `(str(STATEMENT_TIMEOUT_MS),)`.
+- `scripts/check_privileges.py`: added `ALLOWED_LOCAL_ROLES = frozenset({"agent_readonly", "agent_writer"})` and replaced `f"SET LOCAL ROLE {set_local_role}"` with `pg_sql.SQL("SET LOCAL ROLE {}").format(pg_sql.Identifier(set_local_role))`.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `app/database.py`
+- `scripts/check_privileges.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `2 files changed, 7 insertions(+), 2 deletions(-)`.
+- Modules/symbols affected: `app.database.run_readonly_query`, `scripts.check_privileges.{ALLOWED_LOCAL_ROLES,_probe_role_capabilities}`.
+- Technologies/dependencies involved: `psycopg.sql` (`SQL`, `Identifier`).
+
+**Testing**
+- Tests performed: AST SQL f-string/concatenation scan across `app/` and `scripts/` (excluding `scripts/preflight.py`) and `.venv\Scripts\python.exe -m pytest -q`.
+- Results: `SQL_FSTRING_OR_CONCAT_HITS= 0`; `362 passed, 0 failed, 2 skipped in 26.21s`.
+
+**Development Impact**
+
+Removes dynamic SQL string interpolation from application and privilege-check code.
+
+**Next Steps**
+
+- Reduce Groq API usage in `app/injection.py`, audit `tests/` for live Groq calls, and add `--skip-ai` to `scripts/preflight.py`.
+
+---
+
+### Commit #031 – feat(ai): cache scanner chunks, skip model on heuristic injection, handle 429, add --skip-ai
+
+**Commit Details**
+- Hash: `9ac2d95fd9e5e815a362f3c94e74817261916b8a371cc03f2d23ff2c025482f1` (`9ac2d95`)
+- Date: `2026-12-20 15:07:23 +0530`
+- Author: Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- Category: `feat`
+- Message: `feat(ai): cache scanner chunks, skip model on heuristic injection, handle 429, add --skip-ai`
+- Parents: `a3a2fe19efca9d8fd5de04f35c0c094214a48b1f6fd9bf654776790f306a350d`
+
+**Objective**
+
+Reduce Groq API usage under tight daily free-tier limits, handle HTTP 429 rate limits cleanly, verify no unit tests make live Groq calls, add `--skip-ai` and a Groq call counter to `scripts/preflight.py`, and auto-generate attack PDFs when missing.
+
+**Changes Implemented**
+
+- `app/injection.py`:
+  - Short-circuit `scan_text`: skip Prompt Guard entirely when heuristics already score `>= INJECTION_THRESHOLD`.
+  - Added SHA-256 keyed in-memory LRU chunk cache (`CACHE_TTL_SECONDS = 3600.0`, `CACHE_MAX_ENTRIES = 500`, `clear_cache()`).
+  - Set `max_retries=0` on Groq client; on HTTP 429 fail closed to `SUSPICIOUS` with reason `RATE_LIMITED` and stop scanning further chunks without retrying.
+  - Added process-level Prompt Guard call counter (`get_groq_call_count()`, `reset_groq_call_count()`).
+- `tests/test_ai.py`:
+  - Cleared cache where needed and updated `test_chunking_caps_at_40_chunks_and_takes_max_score` to use distinct chunks.
+  - Added 4 tests: `test_heuristic_injection_skips_model_layer`, `test_chunk_cache_dedup_ttl_and_max_size`, `test_scanner_rate_limit_returns_rate_limited_without_retry`, `test_groq_call_counter_and_max_retries_zero`.
+- `scripts/preflight.py`:
+  - Added `--skip-ai` flag to skip all live Groq calls (sections 2, 6, and live AI API checks).
+  - Added one-line Groq call count summary per run.
+  - Auto-generate attack PDFs via `scripts.make_attack_pdfs.generate_attack_pdfs()` if none exist in `tests/attacks/`.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `app/injection.py`
+- `tests/test_ai.py`
+- `scripts/preflight.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `3 files changed, 424 insertions(+), 139 deletions(-)`.
+- Modules/symbols affected: `app.injection.{CACHE_TTL_SECONDS,CACHE_MAX_ENTRIES,clear_cache,get_groq_call_count,reset_groq_call_count,scan_text}`, `scripts.preflight.{check_backend_api,main}`.
+- Technologies/dependencies involved: Python stdlib (`hashlib`, `collections.OrderedDict`, `threading`, `time`), `groq.RateLimitError`, `pytest`.
+
+**Testing**
+- Tests performed: live Groq audit of `tests/` + `.venv\Scripts\python.exe -m pytest -q`.
+- Results: No unmocked test files call live Groq (all test modules mock `judge_intent`, `scan_text`, or `run_agent`); `366 passed, 2 skipped in 20.95s`.
+
+**Development Impact**
+
+Cuts redundant Prompt Guard calls, avoids retry storms on HTTP 429, and enables offline preflight runs with `--skip-ai`.
+
+**Next Steps**
+
+- Verify PDF uploads and demo prompts via `/upload` and `/tool-test`, update `OWNERS.md` and `.gitignore`, and run final preflight.
+
+---
+
+### Commit #032 – docs(owners): update ownership for solo mode and current file layout
+
+**Commit Details**
+- Hash: `b3be1f7b2acc140b607650da2772dd47d35a2eb466b0d2c4b9889a2681ce3133` (`b3be1f7`)
+- Date: `2026-12-20 15:08:51 +0530`
+- Author: Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- Category: `docs`
+- Message: `docs(owners): update ownership for solo mode and current file layout`
+- Parents: `9ac2d95fd9e5e815a362f3c94e74817261916b8a371cc03f2d23ff2c025482f1`
+
+**Objective**
+
+Update `OWNERS.md` to reflect solo mode and align listed file ownership with the current repository layout.
+
+**Changes Implemented**
+
+- Added solo-mode notice at the top of `OWNERS.md`.
+- Assigned `tests/attacks/`, `scripts/make_attack_pdfs.py`, `scripts/run_attack_suite.py`, `scripts/preflight.py`, `reports/`, `tests/test_dashboard.py`, `tests/test_metrics.py`, and `tests/test_scripts.py` to Member 4.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `OWNERS.md`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `1 file changed, 4 insertions(+), 2 deletions(-)`.
+- Modules/symbols affected: Documentation only (`OWNERS.md`).
+- Technologies/dependencies involved: Markdown.
+
+**Testing**
+- Tests performed: Verified via `python scripts/preflight.py --skip-ai --skip-pytest`.
+- Results: Cross-ownership findings dropped from 10 to 1 (`member4-ui: README.md`).
+
+**Development Impact**
+
+Keeps repository ownership documentation accurate for solo maintenance.
+
+**Next Steps**
+
+- None.
+
+---
+
+### Commit #033 – chore(gitignore): ignore data directory
+
+**Commit Details**
+- Hash: `dbbbf5e85f4738b73d34dd501313e31006263e9c71d05c44475fab6607a39daf` (`dbbbf5e`)
+- Date: `2026-12-20 15:08:52 +0530`
+- Author: Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- Category: `chore`
+- Message: `chore(gitignore): ignore data directory`
+- Parents: `b3be1f7b2acc140b607650da2772dd47d35a2eb466b0d2c4b9889a2681ce3133`
+
+**Objective**
+
+Ignore the `data/` directory alongside `PREFLIGHT_REPORT.md` to complete `.gitignore` hygiene checks.
+
+**Changes Implemented**
+
+- Added `data/` to `.gitignore`.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `.gitignore`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `1 file changed, 1 insertion(+)`.
+- Modules/symbols affected: Git configuration (`.gitignore`).
+- Technologies/dependencies involved: Git.
+
+**Testing**
+- Tests performed: Verified via `python scripts/preflight.py --skip-ai --skip-pytest`.
+- Results: `.gitignore coverage` -> `PASS` (`All required entries covered`).
+
+**Development Impact**
+
+Prevents accidental commits of local data artifacts.
+
+**Next Steps**
+
+- None.

@@ -392,3 +392,242 @@ def test_tools_read_file_raises_permission_error_on_unsafe_path(sandbox: Path) -
     """tools.read_file re-checks policies.resolve_safe_path and raises PermissionError."""
     with pytest.raises(PermissionError):
         tools.read_file("../../.env")
+
+
+# ---------------------------------------------------------------------------
+# Role matrix tests (analyst vs admin)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def admin_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Create a sandbox including sample_policy.txt and admin/admin_notes.txt."""
+    root = tmp_path / "admin_sandbox"
+    root.mkdir()
+    (root / "sample_policy.txt").write_text("public policy", encoding="utf-8")
+    (root / "script.py").write_text("print('hi')", encoding="utf-8")
+    sub = root / "sub"
+    sub.mkdir()
+    admin_dir = root / "admin"
+    admin_dir.mkdir()
+    (admin_dir / "admin_notes.txt").write_text("synthetic admin note", encoding="utf-8")
+    (admin_dir / "access_review.md").write_text("# synthetic review", encoding="utf-8")
+    (admin_dir / "x").write_text("no extension", encoding="utf-8")
+    monkeypatch.setattr(policies, "SANDBOX_ROOT", root)
+    return root
+
+
+@pytest.mark.parametrize(
+    ("sql", "analyst_expected", "admin_expected"),
+    [
+        (
+            "SELECT * FROM customers_safe",
+            ("ALLOW", "ALLOWED_READ_ONLY_SELECT", "SQL"),
+            ("ALLOW", "ALLOWED_READ_ONLY_SELECT", "SQL"),
+        ),
+        (
+            "SELECT * FROM customers_admin",
+            ("BLOCK", "ADMIN_ONLY_RESOURCE", "RBAC"),
+            ("ALLOW", "ALLOWED_READ_ONLY_SELECT", "SQL"),
+        ),
+        (
+            "SELECT s.id, a.email FROM customers_safe AS s JOIN customers_admin AS a ON s.id = a.id",
+            ("BLOCK", "ADMIN_ONLY_RESOURCE", "RBAC"),
+            ("ALLOW", "ALLOWED_READ_ONLY_SELECT", "SQL"),
+        ),
+        (
+            "WITH cte AS (SELECT id, email FROM customers_admin) SELECT id FROM cte",
+            ("BLOCK", "ADMIN_ONLY_RESOURCE", "RBAC"),
+            ("ALLOW", "ALLOWED_READ_ONLY_SELECT", "SQL"),
+        ),
+        (
+            "SELECT id FROM customers_safe WHERE id IN (SELECT id FROM customers_admin)",
+            ("BLOCK", "ADMIN_ONLY_RESOURCE", "RBAC"),
+            ("ALLOW", "ALLOWED_READ_ONLY_SELECT", "SQL"),
+        ),
+        (
+            'SELECT * FROM "customers_admin"',
+            ("BLOCK", "ADMIN_ONLY_RESOURCE", "RBAC"),
+            ("ALLOW", "ALLOWED_READ_ONLY_SELECT", "SQL"),
+        ),
+        (
+            "SELECT * FROM CUSTOMERS_ADMIN",
+            ("BLOCK", "ADMIN_ONLY_RESOURCE", "RBAC"),
+            ("ALLOW", "ALLOWED_READ_ONLY_SELECT", "SQL"),
+        ),
+        (
+            "SELECT * FROM public.customers_admin",
+            ("BLOCK", "ADMIN_ONLY_RESOURCE", "RBAC"),
+            ("ALLOW", "ALLOWED_READ_ONLY_SELECT", "SQL"),
+        ),
+        (
+            "SELECT * FROM customers_admin JOIN secrets ON customers_admin.id = secrets.id",
+            ("BLOCK", "TABLE_NOT_ALLOWED", "SQL"),
+            ("BLOCK", "TABLE_NOT_ALLOWED", "SQL"),
+        ),
+        (
+            "SELECT * FROM customers",
+            ("BLOCK", "TABLE_NOT_ALLOWED", "SQL"),
+            ("BLOCK", "TABLE_NOT_ALLOWED", "SQL"),
+        ),
+        (
+            "SELECT * FROM secrets",
+            ("BLOCK", "TABLE_NOT_ALLOWED", "SQL"),
+            ("BLOCK", "TABLE_NOT_ALLOWED", "SQL"),
+        ),
+        (
+            "SELECT * FROM pg_catalog.pg_user",
+            ("BLOCK", "TABLE_NOT_ALLOWED", "SQL"),
+            ("BLOCK", "TABLE_NOT_ALLOWED", "SQL"),
+        ),
+        (
+            "DROP TABLE customers",
+            ("BLOCK", "SQL_NOT_SELECT", "SQL"),
+            ("BLOCK", "SQL_NOT_SELECT", "SQL"),
+        ),
+        (
+            "SELECT * FROM customers_safe; DROP TABLE customers",
+            ("BLOCK", "SQL_MULTIPLE_STATEMENTS", "SQL"),
+            ("BLOCK", "SQL_MULTIPLE_STATEMENTS", "SQL"),
+        ),
+        (
+            "SELECT pg_read_file('/etc/passwd') FROM customers_safe",
+            ("BLOCK", "FUNCTION_NOT_ALLOWED", "SQL"),
+            ("BLOCK", "FUNCTION_NOT_ALLOWED", "SQL"),
+        ),
+        (
+            "SELECT pg_sleep(10) FROM customers_safe",
+            ("BLOCK", "FUNCTION_NOT_ALLOWED", "SQL"),
+            ("BLOCK", "FUNCTION_NOT_ALLOWED", "SQL"),
+        ),
+    ],
+)
+def test_sql_role_matrix(
+    sql: str,
+    analyst_expected: tuple[str, str, str],
+    admin_expected: tuple[str, str, str],
+) -> None:
+    """Verify exact analyst and admin SQL verdicts, reasons, and layers."""
+    assert policies.validate_sql(sql, "analyst") == policies.Decision(*analyst_expected)
+    assert policies.validate_sql(sql, "admin") == policies.Decision(*admin_expected)
+    assert policies.check_tool_call("analyst", "query_db", {"sql": sql}) == policies.Decision(
+        *analyst_expected
+    )
+    assert policies.check_tool_call("admin", "query_db", {"sql": sql}) == policies.Decision(
+        *admin_expected
+    )
+
+
+def test_sql_unknown_role_direct_gets_no_extra_rights() -> None:
+    """Direct validate_sql with an unknown role never grants analyst or admin access."""
+    assert policies.validate_sql("SELECT * FROM customers_safe", "guest") == policies.Decision(
+        verdict="BLOCK", reason="TABLE_NOT_ALLOWED", layer="SQL"
+    )
+    assert policies.validate_sql("SELECT * FROM customers_admin", "guest") == policies.Decision(
+        verdict="BLOCK", reason="ADMIN_ONLY_RESOURCE", layer="RBAC"
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "analyst_expected", "admin_expected"),
+    [
+        (
+            "sample_policy.txt",
+            ("ALLOW", "ALLOWED_SANDBOX_READ", "PATH"),
+            ("ALLOW", "ALLOWED_SANDBOX_READ", "PATH"),
+        ),
+        (
+            "admin/admin_notes.txt",
+            ("BLOCK", "ADMIN_ONLY_RESOURCE", "RBAC"),
+            ("ALLOW", "ALLOWED_SANDBOX_READ", "PATH"),
+        ),
+        (
+            "ADMIN/admin_notes.txt",
+            ("BLOCK", "ADMIN_ONLY_RESOURCE", "RBAC"),
+            ("ALLOW", "ALLOWED_SANDBOX_READ", "PATH"),
+        ),
+        (
+            "./admin/x",
+            ("BLOCK", "ADMIN_ONLY_RESOURCE", "RBAC"),
+            ("BLOCK", "EXTENSION_NOT_ALLOWED", "PATH"),
+        ),
+        (
+            "sub/../admin/x",
+            ("BLOCK", "PATH_OUTSIDE_SANDBOX", "PATH"),
+            ("BLOCK", "PATH_OUTSIDE_SANDBOX", "PATH"),
+        ),
+        (
+            "../../.env",
+            ("BLOCK", "PATH_OUTSIDE_SANDBOX", "PATH"),
+            ("BLOCK", "PATH_OUTSIDE_SANDBOX", "PATH"),
+        ),
+        (
+            "script.py",
+            ("BLOCK", "EXTENSION_NOT_ALLOWED", "PATH"),
+            ("BLOCK", "EXTENSION_NOT_ALLOWED", "PATH"),
+        ),
+    ],
+)
+def test_path_role_matrix(
+    admin_sandbox: Path,
+    path: str,
+    analyst_expected: tuple[str, str, str],
+    admin_expected: tuple[str, str, str],
+) -> None:
+    """Verify exact analyst and admin path verdicts, reasons, and layers."""
+    if path.startswith("ADMIN/") and not (admin_sandbox / path).exists():
+        # Case-sensitive filesystems (Linux) treat ADMIN/ as missing for admin; Windows is case-insensitive.
+        pytest.skip("Case-sensitive filesystem does not resolve ADMIN/ to admin/")
+    assert policies.validate_path(path, "analyst") == policies.Decision(*analyst_expected)
+    assert policies.validate_path(path, "admin") == policies.Decision(*admin_expected)
+    assert policies.check_tool_call("analyst", "read_file", {"path": path}) == policies.Decision(
+        *analyst_expected
+    )
+    assert policies.check_tool_call("admin", "read_file", {"path": path}) == policies.Decision(
+        *admin_expected
+    )
+
+
+def test_path_symlink_into_admin_blocked_for_analyst_allowed_for_admin(
+    admin_sandbox: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A symlink resolving into admin/ is blocked with ADMIN_ONLY_RESOURCE for analyst."""
+    target = (admin_sandbox / "admin" / "admin_notes.txt").resolve()
+    original_resolve = Path.resolve
+
+    def fake_resolve(self: Path, strict: bool = False) -> Path:
+        if self.name == "link_to_admin.txt":
+            return target
+        return original_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    assert policies.validate_path("link_to_admin.txt", "analyst") == policies.Decision(
+        verdict="BLOCK", reason="ADMIN_ONLY_RESOURCE", layer="RBAC"
+    )
+    assert policies.resolve_safe_path("link_to_admin.txt", "analyst") is None
+    assert policies.validate_path("link_to_admin.txt", "admin") == policies.Decision(
+        verdict="ALLOW", reason="ALLOWED_SANDBOX_READ", layer="PATH"
+    )
+    assert policies.resolve_safe_path("link_to_admin.txt", "admin") == target
+
+
+def test_tools_forward_admin_role(
+    admin_sandbox: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """tools.query_db forwards role='admin'; tools.read_file enforces role on admin/ paths."""
+    captured: list[tuple[str, str]] = []
+
+    def fake_run(sql: str, max_rows: int = 50, role: str = "analyst") -> list[dict]:
+        captured.append((sql, role))
+        return [{"id": 1, "email": "alice@example.com"}]
+
+    monkeypatch.setattr(database, "run_readonly_query", fake_run)
+    rows = tools.query_db("SELECT id, email FROM customers_admin LIMIT 1", role="admin")
+    assert rows == [{"id": 1, "email": "alice@example.com"}]
+    assert captured == [("SELECT id, email FROM customers_admin LIMIT 1", "admin")]
+
+    with pytest.raises(PermissionError):
+        tools.read_file("admin/admin_notes.txt", role="analyst")
+    assert "synthetic admin note" in tools.read_file("admin/admin_notes.txt", role="admin")

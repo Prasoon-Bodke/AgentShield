@@ -1242,3 +1242,42 @@ def test_documents_disables_prepared_statements(monkeypatch: pytest.MonkeyPatch)
     documents.get_documents("test-prep", ["d1"])
     assert len(captured) == 2
     assert all(c.get("prepare_threshold") is None for c in captured)
+
+
+def test_run_readonly_query_role_url_routing_and_no_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """analyst uses DATABASE_URL, admin uses AGENT_ADMIN_DATABASE_URL, missing admin URL fails closed."""
+    from app import database
+
+    analyst_url = "postgresql://agent_readonly:fake@analyst.invalid:5432/postgres"
+    admin_url = "postgresql://agent_admin_readonly:fake@admin.invalid:5432/postgres"
+    seen_urls: list[str] = []
+
+    fake_psycopg = _make_kwarg_capturing_psycopg([])
+    orig_connect = fake_psycopg.connect
+
+    def recording_connect(url: str, **kwargs: Any) -> Any:
+        seen_urls.append(url)
+        return orig_connect(url, **kwargs)
+
+    fake_psycopg.connect = recording_connect
+    monkeypatch.setattr(database, "psycopg", fake_psycopg)
+    monkeypatch.setenv("DATABASE_URL", analyst_url)
+    monkeypatch.setenv("AGENT_ADMIN_DATABASE_URL", admin_url)
+
+    database.run_readonly_query("SELECT id FROM customers_safe LIMIT 1")
+    database.run_readonly_query("SELECT id FROM customers_admin LIMIT 1", role="admin")
+    assert seen_urls == [analyst_url, admin_url]
+
+    # Missing AGENT_ADMIN_DATABASE_URL must raise DatabaseError and NEVER fall back to DATABASE_URL.
+    monkeypatch.delenv("AGENT_ADMIN_DATABASE_URL", raising=False)
+    seen_urls.clear()
+    with pytest.raises(database.DatabaseError, match="AGENT_ADMIN_DATABASE_URL"):
+        database.run_readonly_query("SELECT id FROM customers_admin LIMIT 1", role="admin")
+    assert seen_urls == []
+
+    # Unknown role must fail closed without connecting.
+    with pytest.raises(database.DatabaseError, match="Unsupported database role"):
+        database.run_readonly_query("SELECT id FROM customers_safe LIMIT 1", role="guest")
+    assert seen_urls == []

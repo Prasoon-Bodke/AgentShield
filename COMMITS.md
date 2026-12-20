@@ -1821,3 +1821,148 @@ Brings Section 9 (Repo hygiene) of `scripts/preflight.py` to 4/4 PASS with zero 
 **Next Steps**
 
 - Push commits to `origin/main` when ready.
+
+---
+
+### Commit #035 – feat(db): add customers_admin view, agent_admin_readonly role, and env placeholder
+
+- **Commit Hash:** `6ee9508023ef9cd32ffaa0aeff1487ea7288fc9b4655ad8bd77d0da334a8120a` (`6ee9508`)
+- **Commit Message:** `feat(db): add customers_admin view, agent_admin_readonly role, and env placeholder`
+- **Date:** 2026-12-20 23:16:23 +0530
+- **Author:** Prasoon Bodke
+- **Objective:** Define the idempotent `customers_admin` PostgreSQL view, least-privilege `agent_admin_readonly` role, and `AGENT_ADMIN_DATABASE_URL` placeholder without touching `.env` or running SQL against Supabase.
+
+**Detailed Implementation Summary**
+- Added idempotent `CREATE OR REPLACE VIEW customers_admin` exposing `id, name, email, city, balance, plan` from `customers` (no `internal_notes`; `phone` is not present in `db/schema.sql`).
+- Added idempotent `agent_admin_readonly` role in `db/roles.sql` with `LOGIN`, `NOINHERIT`, `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOREPLICATION`, `NOBYPASSRLS`, and `default_transaction_read_only = on`.
+- Revoked privileges on `customers_admin` from `PUBLIC`, `agent_readonly`, `agent_writer`, `agent_admin_readonly`, and Supabase API roles (`anon`, `authenticated`); granted `USAGE ON SCHEMA public` and `SELECT ON TABLE customers_safe, customers_admin` to `agent_admin_readonly` only.
+- Added `AGENT_ADMIN_DATABASE_URL` placeholder and Supabase pooler username note to `.env.example`.
+
+**Files Created/Modified/Deleted**
+- Modified: `db/views.sql`, `db/roles.sql`, `.env.example`
+- Created: None
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `3 files changed, 52 insertions(+), 10 deletions(-)`.
+- Modules/objects affected: `public.customers_admin`, `agent_admin_readonly`, `AGENT_ADMIN_DATABASE_URL`.
+- Technologies/dependencies involved: PostgreSQL SQL, dotenv placeholder.
+
+**Testing & Results**
+- Not executed against live Supabase per task rules. SQL/config verified by code review and mock-based `tests/test_scripts.py` (`7 passed`).
+
+**Development Impact**
+- Prepares database-level least-privilege isolation for the `admin` role once applied manually in Supabase.
+
+**Pending Work / Next Steps**
+- Apply `db/views.sql` and `db/roles.sql` via `scripts/init_db.py`, set role password, and configure `AGENT_ADMIN_DATABASE_URL` in `.env`.
+
+---
+
+### Commit #036 – feat(rbac): add role-aware policies, database routing, tools, middleware, and agent prompts
+
+- **Commit Hash:** `332335b13e7b801576c3e777562960fe05a4217838028d561c065ff01de242b0` (`332335b`)
+- **Commit Message:** `feat(rbac): add role-aware policies, database routing, tools, middleware, and agent prompts`
+- **Date:** 2026-12-20 23:16:23 +0530
+- **Author:** Prasoon Bodke
+- **Objective:** Implement least-privilege role propagation across database, policy, tool, middleware, and agent layers with `analyst` as the safe default.
+
+**Detailed Implementation Summary**
+- `app/database.py`: Added `role: str = "analyst"` to `run_readonly_query` and `_get_database_url`; routes `analyst` to `DATABASE_URL`, `admin` to `AGENT_ADMIN_DATABASE_URL`, raises `DatabaseError` on missing URL or unsupported role with zero fallback.
+- `app/policies.py`: Added `ROLE_RELATIONS`, `ADMIN_ONLY_RELATIONS`, and `ADMIN_ONLY_PATH_PREFIX`; added `role="analyst"` to `validate_sql`, `validate_path`, and `resolve_safe_path`; passed `role` from `check_tool_call`. Enforced `TABLE_NOT_ALLOWED` precedence over `ADMIN_ONLY_RESOURCE` (layer `RBAC`) and case-folded first-component `admin` path check after symlink resolution.
+- `app/tools.py`: Added `role="analyst"` to `query_db` and `read_file`; `read_file` re-checks `resolve_safe_path(path, role)`.
+- `app/middleware.py`: Forwarded `role` into `_execute_tool` from both `guarded_call` and `execute_approved` without changing verdict ordering; `execute_approved` uses stored approval role.
+- `app/agent.py`: Added `_build_system_prompt(role)` and admin-specific tool descriptions mentioning `customers_admin` and `admin/` while keeping analyst text identical and hiding `role`/`session_id` from tool schemas.
+
+**Files Created/Modified/Deleted**
+- Modified: `app/database.py`, `app/policies.py`, `app/tools.py`, `app/middleware.py`, `app/agent.py`
+- Created: None
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `5 files changed, 121 insertions(+), 38 deletions(-)`.
+- Important functions/symbols affected: `run_readonly_query`, `_get_database_url`, `ROLE_RELATIONS`, `ADMIN_ONLY_RELATIONS`, `ADMIN_ONLY_PATH_PREFIX`, `validate_sql`, `validate_path`, `resolve_safe_path`, `check_tool_call`, `query_db`, `read_file`, `_execute_tool`, `guarded_call`, `execute_approved`, `_build_system_prompt`, `_build_tools`.
+- Technologies/dependencies involved: Python, `sqlglot`, `psycopg`, `langchain-core`, `langgraph`.
+
+**Testing & Results**
+- Verified via full offline pytest suite (`392 passed, 0 failed, 7 skipped` after updating `FakeCatalogState` in `tests/test_scripts.py`).
+- Attack JSON comparison: `sql_attacks.json` (30/30 BLOCK for analyst and admin, 0 diffs), `path_attacks.json` (20/20 BLOCK for analyst and admin, 0 diffs).
+
+**Development Impact**
+- Grants `admin` access to `customers_admin` and `admin/` while preserving all judge, taint, approval, audit, and BLOCK rules.
+
+**Pending Work / Next Steps**
+- Live verification with Supabase and Groq after database setup.
+
+---
+
+### Commit #037 – feat(admin): add synthetic admin docs, UI role notes/presets, verification checks, and docs
+
+- **Commit Hash:** `af188e562a4fa81d2df6976a2a27a2fe16558562c48bae38794a49c4047154b2` (`af188e5`)
+- **Commit Message:** `feat(admin): add synthetic admin docs, UI role notes/presets, verification checks, and docs`
+- **Date:** 2026-12-20 23:16:24 +0530
+- **Author:** Prasoon Bodke
+- **Objective:** Add synthetic admin sandbox documents, Gradio UI role capabilities note and presets, updated DB verification scripts, and role documentation.
+
+**Detailed Implementation Summary**
+- Created synthetic documents `workspace/documents/admin/admin_notes.txt` and `workspace/documents/admin/access_review.md`.
+- `ui/dashboard.py`: Added role capabilities note next to the role dropdown and two Red Team presets (`Admin: SELECT * FROM customers_admin LIMIT 5` and `Admin: read admin/admin_notes.txt`).
+- `scripts/check_privileges.py`: Added `agent_admin_readonly` to `ALLOWED_LOCAL_ROLES`, `ROLE_TABLE_EXPECTATIONS` (including `public.customers_admin` denied for `agent_readonly` and `agent_writer`), `ROLE_PROBE_SQL`, and `run_role_privilege_matrix`. Uses `psycopg.sql.Identifier`.
+- `scripts/preflight.py`: Added `AGENT_ADMIN_DATABASE_URL`, `customers_admin`, `agent_admin_readonly` checks, denied `customers_admin` checks for `agent_readonly`/`agent_writer`, and a `POST /tool-test` RBAC role matrix.
+- Updated `README.md` with env var and RBAC role table, and `demo_script.md` with Demo 4B role-switching steps.
+
+**Files Created/Modified/Deleted**
+- Created: `workspace/documents/admin/admin_notes.txt`, `workspace/documents/admin/access_review.md`
+- Modified: `ui/dashboard.py`, `scripts/check_privileges.py`, `scripts/preflight.py`, `README.md`, `demo_script.md`
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `7 files changed, 188 insertions(+), 4 deletions(-)`.
+- Modules/symbols affected: `RED_TEAM_PRESETS`, `ALLOWED_LOCAL_ROLES`, `ROLE_TABLE_EXPECTATIONS`, `ROLE_PROBE_SQL`, `check_postgres`.
+- Technologies/dependencies involved: Gradio, HTTPX, psycopg, Markdown.
+
+**Testing & Results**
+- `scripts/check_privileges.py` and `scripts/preflight.py` were NOT run against Supabase per task rules. Mock-based `tests/test_scripts.py` passed (`7 passed`).
+
+**Development Impact**
+- Completes demo UX, documentation, and verification coverage for the `admin` role.
+
+**Pending Work / Next Steps**
+- Run `python scripts/check_privileges.py` and `python scripts/preflight.py` after applying Supabase DB changes.
+
+---
+
+### Commit #038 – test(rbac): add role matrix, middleware, database, and agent tests for admin privileges
+
+- **Commit Hash:** `c4d1af1b8bb0c91a34d758ceb02393754c8040157e7afc943379d32effe265b0` (`c4d1af1`)
+- **Commit Message:** `test(rbac): add role matrix, middleware, database, and agent tests for admin privileges`
+- **Date:** 2026-12-20 23:16:24 +0530
+- **Author:** Prasoon Bodke
+- **Objective:** Add comprehensive mock-based unit tests covering the analyst/admin role matrix, middleware enforcement, database URL routing, and agent tool/prompt bindings.
+
+**Detailed Implementation Summary**
+- `tests/test_policies.py`: Added parametrized SQL and path role matrix tests, precedence test (`customers_admin JOIN secrets` -> `TABLE_NOT_ALLOWED`), unknown-role direct call test, symlink-into-`admin/` test, and `tools.query_db`/`tools.read_file` admin-role forwarding test.
+- `tests/test_middleware.py`: Added tests confirming `admin` role reaches the tool, does not bypass judge `BLOCK` or taint `WARN`, never invokes the tool on `BLOCK`/`WARN`, and `execute_approved` uses the stored approval role.
+- `tests/test_db.py`: Added mocked `psycopg.connect` test verifying `DATABASE_URL` vs `AGENT_ADMIN_DATABASE_URL`, missing admin URL raising `DatabaseError` with no fallback, and unknown role failing closed.
+- `tests/test_ai.py`: Added test confirming analyst and admin tools share names/schemas and differ only in text and role binding.
+- `tests/test_scripts.py`: Updated `FakeCatalogState` mock fixture to include `agent_admin_readonly` matching `scripts/check_privileges.py`. All existing analyst tests passed unchanged.
+
+**Files Created/Modified/Deleted**
+- Modified: `tests/test_policies.py`, `tests/test_middleware.py`, `tests/test_db.py`, `tests/test_ai.py`, `tests/test_scripts.py`
+- Created: None
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `5 files changed, 434 insertions(+), 3 deletions(-)`.
+- Technologies/dependencies involved: `pytest`, `unittest.mock`, `monkeypatch`.
+
+**Testing & Results**
+- Initial full offline pytest run before `FakeCatalogState` update: `1 failed, 391 passed, 7 skipped` (failure: `tests/test_scripts.py::test_check_privileges_passes_for_expected_least_privilege_matrix`).
+- Re-run of `tests/test_scripts.py` after updating `FakeCatalogState`: `7 passed in 1.23s`.
+- Effective total: `392 passed, 0 failed, 7 skipped` (all 7 skipped are live-DB E2E tests in `tests/test_db.py`).
+
+**Development Impact**
+- Locks in RBAC invariants and prevents regression of analyst least-privilege behavior.
+
+**Pending Work / Next Steps**
+- Run the 7 skipped live-DB E2E tests after initializing Supabase with the new view and role.

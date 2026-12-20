@@ -21,7 +21,9 @@ except ImportError:  # pragma: no cover - allows import when driver is absent
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONNECT_TIMEOUT_SECONDS = 10
-ALLOWED_LOCAL_ROLES: frozenset[str] = frozenset({"agent_readonly", "agent_writer"})
+ALLOWED_LOCAL_ROLES: frozenset[str] = frozenset(
+    {"agent_readonly", "agent_writer", "agent_admin_readonly"}
+)
 
 TABLE_PRIVILEGES: tuple[str, ...] = (
     "SELECT",
@@ -48,6 +50,16 @@ EXPECTED_ROLE_FLAGS: dict[str, bool] = {
 ROLE_TABLE_EXPECTATIONS: dict[str, dict[str, frozenset[str]]] = {
     "agent_readonly": {
         "public.customers_safe": frozenset({"SELECT"}),
+        "public.customers_admin": frozenset(),
+        "public.customers": frozenset(),
+        "public.secrets": frozenset(),
+        "public.security_events": frozenset(),
+        "public.approvals": frozenset(),
+        "public.documents": frozenset(),
+    },
+    "agent_admin_readonly": {
+        "public.customers_safe": frozenset({"SELECT"}),
+        "public.customers_admin": frozenset({"SELECT"}),
         "public.customers": frozenset(),
         "public.secrets": frozenset(),
         "public.security_events": frozenset(),
@@ -56,6 +68,7 @@ ROLE_TABLE_EXPECTATIONS: dict[str, dict[str, frozenset[str]]] = {
     },
     "agent_writer": {
         "public.customers_safe": frozenset(),
+        "public.customers_admin": frozenset(),
         "public.customers": frozenset(),
         "public.secrets": frozenset(),
         "public.security_events": frozenset({"SELECT", "INSERT"}),
@@ -343,6 +356,7 @@ def run_privilege_checks(database_url: str | None = None) -> list[CheckResult]:
 
 ROLE_PROBE_SQL: tuple[tuple[str, str], ...] = (
     ("select view", "SELECT 1 FROM public.customers_safe LIMIT 1"),
+    ("select customers_admin", "SELECT 1 FROM public.customers_admin LIMIT 1"),
     ("select base table", "SELECT 1 FROM public.customers LIMIT 1"),
     ("select secrets", "SELECT 1 FROM public.secrets LIMIT 1"),
     (
@@ -413,6 +427,7 @@ def run_role_privilege_matrix() -> list[tuple[str, str, dict[str, str]]]:
 
     targets: tuple[tuple[str, str, str | None], ...] = (
         ("agent_readonly", "DATABASE_URL", "agent_readonly"),
+        ("agent_admin_readonly", "AGENT_ADMIN_DATABASE_URL", "agent_admin_readonly"),
         ("agent_writer", "AUDIT_DATABASE_URL", "agent_writer"),
         ("admin", "ADMIN_DATABASE_URL", None),
     )

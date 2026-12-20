@@ -27,13 +27,20 @@ class DatabaseError(Exception):
     """Raised when a database connection, validation, or query fails."""
 
 
-def _get_database_url() -> str:
-    """Return a validated DATABASE_URL without ever exposing its value in errors."""
-    url = os.getenv("DATABASE_URL", "").strip()
+def _get_database_url(role: str = "analyst") -> str:
+    """Return a validated database URL for the given role without exposing its value."""
+    if role == "analyst":
+        env_var = "DATABASE_URL"
+    elif role == "admin":
+        env_var = "AGENT_ADMIN_DATABASE_URL"
+    else:
+        raise DatabaseError(f"Unsupported database role: {role!r}.")
+
+    url = os.getenv(env_var, "").strip()
     if not url:
-        raise DatabaseError("DATABASE_URL is not configured.")
+        raise DatabaseError(f"{env_var} is not configured.")
     if not (url.startswith("postgresql://") or url.startswith("postgres://")):
-        raise DatabaseError("DATABASE_URL must use a postgresql:// or postgres:// scheme.")
+        raise DatabaseError(f"{env_var} must use a postgresql:// or postgres:// scheme.")
     return url
 
 
@@ -196,10 +203,15 @@ def _map_psycopg_error(exc: Exception) -> DatabaseError:
     return DatabaseError("Unexpected database error occurred.")
 
 
-def run_readonly_query(sql: str, max_rows: int = DEFAULT_MAX_ROWS) -> list[dict[str, Any]]:
-    """Execute a read-only SELECT query via DATABASE_URL with a 5s timeout and row cap."""
+def run_readonly_query(
+    sql: str,
+    max_rows: int = DEFAULT_MAX_ROWS,
+    role: str = "analyst",
+) -> list[dict[str, Any]]:
+    """Execute a read-only SELECT query for role with a 5s timeout and row cap."""
     validated_max_rows = _validate_max_rows(max_rows)
     validated_sql = _ensure_single_select_sql(sql)
+    database_url = _get_database_url(role)
 
     if validated_max_rows == 0:
         return []
@@ -207,7 +219,6 @@ def run_readonly_query(sql: str, max_rows: int = DEFAULT_MAX_ROWS) -> list[dict[
     if psycopg is None:
         raise DatabaseError("PostgreSQL driver (psycopg) is not installed.")
 
-    database_url = _get_database_url()
     connect_options = (
         f"-c statement_timeout={STATEMENT_TIMEOUT_MS} "
         "-c default_transaction_read_only=on"

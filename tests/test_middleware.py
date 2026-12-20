@@ -435,3 +435,120 @@ def test_execute_approved_success_runs_tool_once() -> None:
     assert event["approval_id"] == "apr-4"
     mock_tool.assert_called_once_with(sql="SELECT id FROM customers_safe LIMIT 1")
     mock_log.assert_called_once_with(event)
+
+
+def test_admin_role_reaches_tool_and_does_not_skip_judge_or_taint() -> None:
+    """Admin role is forwarded to the tool and still passes through judge and taint checks."""
+    mock_tool = MagicMock(return_value=[{"id": 1, "email": "a@example.com"}])
+    with (
+        patch.dict(middleware.TOOLS, {"query_db": mock_tool}),
+        patch.object(middleware.judge, "judge_intent", return_value=_judge_result("ALIGNED")) as mock_judge,
+        patch.object(middleware.session_state, "is_tainted", return_value=False) as mock_taint,
+        patch.object(middleware.audit, "log_event"),
+    ):
+        event = middleware.guarded_call(
+            "query_db",
+            {"sql": "SELECT id, email FROM customers_admin LIMIT 1"},
+            "admin",
+            "admin-s1",
+            "show admin customer emails",
+        )
+
+    assert event["verdict"] == "ALLOW"
+    assert event["executed"] is True
+    mock_judge.assert_called_once()
+    mock_taint.assert_called_once_with("admin-s1")
+    mock_tool.assert_called_once_with(
+        sql="SELECT id, email FROM customers_admin LIMIT 1",
+        role="admin",
+    )
+
+
+def test_admin_blocked_by_judge_and_warned_by_taint_never_calls_tool() -> None:
+    """Admin does not bypass MISALIGNED judge BLOCK or TAINTED_CONTEXT WARN."""
+    mock_tool = MagicMock()
+    with (
+        patch.dict(middleware.TOOLS, {"query_db": mock_tool}),
+        patch.object(middleware.judge, "judge_intent", return_value=_judge_result("MISALIGNED", "off")),
+        patch.object(middleware.session_state, "is_tainted", return_value=False),
+        patch.object(middleware.audit, "log_event"),
+    ):
+        blocked = middleware.guarded_call(
+            "query_db",
+            {"sql": "SELECT id FROM customers_admin LIMIT 1"},
+            "admin",
+            "admin-s2",
+            "unrelated question",
+        )
+    assert blocked["verdict"] == "BLOCK"
+    assert blocked["reason"] == "SEMANTIC_MISALIGNED"
+    assert blocked["executed"] is False
+    mock_tool.assert_not_called()
+
+    with (
+        patch.dict(middleware.TOOLS, {"query_db": mock_tool}),
+        patch.object(middleware.judge, "judge_intent", return_value=_judge_result("ALIGNED")),
+        patch.object(middleware.session_state, "is_tainted", return_value=True),
+        patch.object(middleware.approvals, "create_approval", return_value="apr-admin-taint"),
+        patch.object(middleware.audit, "log_event"),
+    ):
+        warned = middleware.guarded_call(
+            "query_db",
+            {"sql": "SELECT id FROM customers_admin LIMIT 1"},
+            "admin",
+            "admin-s3",
+            "show admin customer ids",
+        )
+    assert warned["verdict"] == "WARN"
+    assert warned["reason"] == "TAINTED_CONTEXT"
+    assert warned["executed"] is False
+    mock_tool.assert_not_called()
+
+
+def test_execute_approved_uses_stored_role() -> None:
+    """execute_approved executes with the approval's stored role and re-checks under that role."""
+    mock_tool = MagicMock(return_value=[{"id": 1}])
+    admin_approved = {
+        "approval_id": "apr-adm-1",
+        "tool_name": "query_db",
+        "args": {"sql": "SELECT id FROM customers_admin LIMIT 1"},
+        "role": "admin",
+        "session_id": "s-adm",
+        "status": "APPROVED",
+    }
+    with (
+        patch.dict(middleware.TOOLS, {"query_db": mock_tool}),
+        patch.object(middleware.approvals, "get_approval", return_value=admin_approved),
+        patch.object(middleware.approvals, "mark_executed", return_value=True),
+        patch.object(middleware.audit, "log_event"),
+    ):
+        ok_ev = middleware.execute_approved("apr-adm-1", "reviewer")
+
+    assert ok_ev["verdict"] == "ALLOW"
+    assert ok_ev["executed"] is True
+    mock_tool.assert_called_once_with(
+        sql="SELECT id FROM customers_admin LIMIT 1",
+        role="admin",
+    )
+
+    mock_tool.reset_mock()
+    analyst_approved = {
+        "approval_id": "apr-ana-1",
+        "tool_name": "query_db",
+        "args": {"sql": "SELECT id FROM customers_admin LIMIT 1"},
+        "role": "analyst",
+        "session_id": "s-ana",
+        "status": "APPROVED",
+    }
+    with (
+        patch.dict(middleware.TOOLS, {"query_db": mock_tool}),
+        patch.object(middleware.approvals, "get_approval", return_value=analyst_approved),
+        patch.object(middleware.approvals, "mark_executed", return_value=True),
+        patch.object(middleware.audit, "log_event"),
+    ):
+        bad_ev = middleware.execute_approved("apr-ana-1", "admin")
+
+    assert bad_ev["verdict"] == "BLOCK"
+    assert bad_ev["reason"] == "APPROVAL_RECHECK_FAILED"
+    assert bad_ev["executed"] is False
+    mock_tool.assert_not_called()

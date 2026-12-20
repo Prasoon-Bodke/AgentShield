@@ -219,6 +219,7 @@ class FakeCatalogState:
     def __init__(self) -> None:
         self.roles: dict[str, dict[str, bool]] = {
             "agent_readonly": dict(check_privileges.EXPECTED_ROLE_FLAGS),
+            "agent_admin_readonly": dict(check_privileges.EXPECTED_ROLE_FLAGS),
             "agent_writer": dict(check_privileges.EXPECTED_ROLE_FLAGS),
         }
         self.tables_exist: set[str] = set(check_privileges.ROLE_TABLE_EXPECTATIONS["agent_readonly"])
@@ -232,9 +233,9 @@ class FakeCatalogState:
         }
         for col in check_privileges.APPROVALS_UPDATE_DENIED_COLUMNS:
             self.col_update[col] = False
-        self.db_connect = {"agent_readonly": True, "agent_writer": True}
-        self.schema_usage = {"agent_readonly": True, "agent_writer": True}
-        self.schema_create = {"agent_readonly": False, "agent_writer": False}
+        self.db_connect = {"agent_readonly": True, "agent_admin_readonly": True, "agent_writer": True}
+        self.schema_usage = {"agent_readonly": True, "agent_admin_readonly": True, "agent_writer": True}
+        self.schema_create = {"agent_readonly": False, "agent_admin_readonly": False, "agent_writer": False}
         self.seq_privs: dict[tuple[str, str, str], bool] = {}
         self.read_only_used = False
         self.rolled_back = False

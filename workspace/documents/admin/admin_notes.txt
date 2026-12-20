@@ -1,0 +1,6 @@
+AgentShield Admin Notes (Synthetic Demo Content)
+
+- Quarterly reminder: verify that agent_readonly only has SELECT on public.customers_safe.
+- Verify that agent_admin_readonly only has SELECT on public.customers_safe and public.customers_admin.
+- Confirm that neither role has access to public.customers, public.secrets, or write privileges.
+- All records in this workspace are synthetic placeholders for demonstration only.

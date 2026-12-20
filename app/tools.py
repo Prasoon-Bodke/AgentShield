@@ -7,14 +7,16 @@ from app import database, policies
 MAX_FILE_CHARS = 20000
 
 
-def query_db(sql: str) -> list[dict]:
+def query_db(sql: str, role: str = "analyst") -> list[dict]:
     """Execute a validated read-only SQL query via database.run_readonly_query."""
-    return database.run_readonly_query(sql)
+    if role == "analyst":
+        return database.run_readonly_query(sql)
+    return database.run_readonly_query(sql, role=role)
 
 
-def read_file(path: str) -> str:
-    """Re-verify path safety, read UTF-8 content, and truncate at MAX_FILE_CHARS."""
-    safe_path = policies.resolve_safe_path(path)
+def read_file(path: str, role: str = "analyst") -> str:
+    """Re-verify path safety for role, read UTF-8 content, and truncate at MAX_FILE_CHARS."""
+    safe_path = policies.resolve_safe_path(path, role)
     if safe_path is None:
         raise PermissionError(f"Access denied for path: {path!r}")
     content = safe_path.read_text(encoding="utf-8")

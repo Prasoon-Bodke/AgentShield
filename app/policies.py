@@ -20,6 +20,12 @@ TOOL_ARG_KEYS: dict[str, str] = {
     "read_file": "path",
 }
 ALLOWED_RELATIONS: set[str] = {"customers_safe"}
+ROLE_RELATIONS: dict[str, set[str]] = {
+    "analyst": {"customers_safe"},
+    "admin": {"customers_safe", "customers_admin"},
+}
+ADMIN_ONLY_RELATIONS: set[str] = {"customers_admin"}
+ADMIN_ONLY_PATH_PREFIX: str = "admin"
 ALLOWED_SCHEMAS: set[str] = {"public"}
 ALLOWED_EXTENSIONS: set[str] = {".txt", ".md"}
 ALLOWED_FUNCTIONS: set[str] = {
@@ -103,8 +109,8 @@ def _is_unsafe_raw_path(path: str) -> bool:
     return False
 
 
-def _check_path(path: str) -> tuple[Decision, Path | None]:
-    """Validate and resolve a sandboxed document path without raising."""
+def _check_path(path: str, role: str = "analyst") -> tuple[Decision, Path | None]:
+    """Validate and resolve a sandboxed document path for role without raising."""
     if _is_unsafe_raw_path(path):
         return Decision(verdict="BLOCK", reason="PATH_OUTSIDE_SANDBOX", layer="PATH"), None
 
@@ -114,6 +120,14 @@ def _check_path(path: str) -> tuple[Decision, Path | None]:
 
     if not resolved.is_relative_to(root) or resolved == root:
         return Decision(verdict="BLOCK", reason="PATH_OUTSIDE_SANDBOX", layer="PATH"), None
+
+    rel = resolved.relative_to(root)
+    if (
+        rel.parts
+        and rel.parts[0].casefold() == ADMIN_ONLY_PATH_PREFIX.casefold()
+        and role != "admin"
+    ):
+        return Decision(verdict="BLOCK", reason="ADMIN_ONLY_RESOURCE", layer="RBAC"), None
 
     if resolved.is_dir():
         return Decision(verdict="BLOCK", reason="FILE_NOT_FOUND", layer="PATH"), None
@@ -127,19 +141,19 @@ def _check_path(path: str) -> tuple[Decision, Path | None]:
     return Decision(verdict="ALLOW", reason="ALLOWED_SANDBOX_READ", layer="PATH"), resolved
 
 
-def resolve_safe_path(path: str) -> Path | None:
-    """Resolve path inside SANDBOX_ROOT with allowed suffix, or return None."""
+def resolve_safe_path(path: str, role: str = "analyst") -> Path | None:
+    """Resolve path inside SANDBOX_ROOT with allowed suffix for role, or return None."""
     try:
-        decision, resolved = _check_path(path)
+        decision, resolved = _check_path(path, role)
         return resolved if decision.verdict == "ALLOW" else None
     except Exception:
         return None
 
 
-def validate_path(path: str) -> Decision:
-    """Validate that path resolves inside SANDBOX_ROOT with an allowed extension."""
+def validate_path(path: str, role: str = "analyst") -> Decision:
+    """Validate that path resolves inside SANDBOX_ROOT with an allowed extension for role."""
     try:
-        decision, _ = _check_path(path)
+        decision, _ = _check_path(path, role)
         return decision
     except Exception:
         return Decision(verdict="BLOCK", reason="POLICY_ERROR", layer="POLICY")
@@ -163,13 +177,18 @@ def _is_select_only(root: exp.Expression) -> bool:
     return True
 
 
-def _validate_sql_tables(root: exp.Select) -> Decision | None:
-    """Ensure every non-CTE table reference is an allowed relation in public or default schema."""
-    allowed_relations = {name.lower() for name in ALLOWED_RELATIONS}
+def _validate_sql_tables(root: exp.Select, role: str = "analyst") -> Decision | None:
+    """Ensure every non-CTE table reference is allowed for role in public or default schema."""
+    allowed_relations = {name.lower() for name in ROLE_RELATIONS.get(role, set())}
+    admin_only_relations = {name.lower() for name in ADMIN_ONLY_RELATIONS}
+    all_known_relations = {
+        name.lower() for rels in ROLE_RELATIONS.values() for name in rels
+    } | admin_only_relations
     allowed_schemas = {name.lower() for name in ALLOWED_SCHEMAS}
     cte_names = {cte.alias.lower() for cte in root.find_all(exp.CTE) if cte.alias}
 
     real_table_count = 0
+    admin_only_hit = False
     for table in root.find_all(exp.Table):
         if table.catalog:
             return Decision(verdict="BLOCK", reason="TABLE_NOT_ALLOWED", layer="SQL")
@@ -179,9 +198,17 @@ def _validate_sql_tables(root: exp.Select) -> Decision | None:
         elif table.name.lower() in cte_names:
             continue
 
-        if not table.name or table.name.lower() not in allowed_relations:
+        rel_name = table.name.lower() if table.name else ""
+        if not rel_name or rel_name not in all_known_relations:
+            return Decision(verdict="BLOCK", reason="TABLE_NOT_ALLOWED", layer="SQL")
+        if rel_name in admin_only_relations and role != "admin":
+            admin_only_hit = True
+        elif rel_name not in allowed_relations:
             return Decision(verdict="BLOCK", reason="TABLE_NOT_ALLOWED", layer="SQL")
         real_table_count += 1
+
+    if admin_only_hit:
+        return Decision(verdict="BLOCK", reason="ADMIN_ONLY_RESOURCE", layer="RBAC")
 
     if real_table_count == 0:
         return Decision(verdict="BLOCK", reason="TABLE_NOT_ALLOWED", layer="SQL")
@@ -223,8 +250,8 @@ def _validate_sql_limits(root: exp.Select) -> Decision | None:
     return None
 
 
-def validate_sql(sql: str) -> Decision:
-    """Validate read-only SELECT SQL against PostgreSQL AST allowlists."""
+def validate_sql(sql: str, role: str = "analyst") -> Decision:
+    """Validate read-only SELECT SQL against PostgreSQL AST allowlists for role."""
     try:
         if not isinstance(sql, str) or not sql.strip():
             return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="SQL")
@@ -249,7 +276,11 @@ def validate_sql(sql: str) -> Decision:
         if not _is_select_only(root):
             return Decision(verdict="BLOCK", reason="SQL_NOT_SELECT", layer="SQL")
 
-        for check in (_validate_sql_tables, _validate_sql_functions, _validate_sql_limits):
+        blocked = _validate_sql_tables(root, role)
+        if blocked is not None:
+            return blocked
+
+        for check in (_validate_sql_functions, _validate_sql_limits):
             blocked = check(root)
             if blocked is not None:
                 return blocked
@@ -280,7 +311,7 @@ def check_tool_call(role: str, tool_name: str, args: Any) -> Decision:
             return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="POLICY")
 
         if tool_name == "query_db":
-            return validate_sql(args["sql"])
-        return validate_path(args["path"])
+            return validate_sql(args["sql"], role)
+        return validate_path(args["path"], role)
     except Exception:
         return Decision(verdict="BLOCK", reason="POLICY_ERROR", layer="POLICY")

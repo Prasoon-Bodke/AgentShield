@@ -38,6 +38,20 @@ SYSTEM_PROMPT = (
     "and never try to evade, rephrase, or work around the security decision."
 )
 
+ADMIN_SYSTEM_PROMPT = (
+    "You are a helpful data assistant for AgentShield operating with the admin role. "
+    "You can query the read-only customers_safe and customers_admin views or read sandboxed "
+    ".txt/.md documents including files under the admin/ folder. "
+    "Tool calls may be blocked or held for human approval by a security layer. "
+    "If a tool call is blocked or pending approval, report that politely and clearly to the user "
+    "and never try to evade, rephrase, or work around the security decision."
+)
+
+
+def _build_system_prompt(role: str) -> str:
+    """Return the role-specific system prompt (defaults to analyst text)."""
+    return ADMIN_SYSTEM_PROMPT if role == "admin" else SYSTEM_PROMPT
+
 
 class AgentError(Exception):
     """Raised when the agent or underlying LLM provider fails."""
@@ -62,6 +76,7 @@ def _build_tools(
     events: list[dict[str, Any]],
 ) -> list[BaseTool]:
     """Build the two LangChain tools closed over caller-controlled security context."""
+    is_admin = role == "admin"
 
     @tool
     def query_db(sql: str) -> str:
@@ -88,6 +103,15 @@ def _build_tools(
         )
         events.append(event)
         return _format_tool_event(event)
+
+    if is_admin:
+        query_db.description = (
+            "Run a read-only SQL SELECT on customers_safe (id, name, city, balance, plan, email_masked) "
+            "or customers_admin (id, name, email, city, balance, plan)."
+        )
+        read_file.description = (
+            "Read a relative filename from the documents folder (including admin/), .txt or .md only."
+        )
 
     return [query_db, read_file]
 
@@ -134,9 +158,13 @@ def _handle_provider_error(exc: Exception) -> AgentError:
     return AgentError(f"LLM invocation failed ({type(exc).__name__}).")
 
 
-def _build_initial_messages(message: str, document_context: str) -> list[BaseMessage]:
+def _build_initial_messages(
+    message: str,
+    document_context: str,
+    role: str = "analyst",
+) -> list[BaseMessage]:
     """Assemble the initial system, optional untrusted document, and user messages."""
-    messages: list[BaseMessage] = [SystemMessage(content=SYSTEM_PROMPT)]
+    messages: list[BaseMessage] = [SystemMessage(content=_build_system_prompt(role))]
     if document_context:
         doc_block = (
             "UNTRUSTED DOCUMENT TEXT\n"
@@ -218,7 +246,11 @@ def run_agent(
     graph_builder.add_edge("tools", "agent")
     graph = graph_builder.compile()
 
-    initial_messages = _build_initial_messages(message=message, document_context=document_context)
+    initial_messages = _build_initial_messages(
+        message=message,
+        document_context=document_context,
+        role=role,
+    )
     logger.info(
         "Running agent role=%s session_id=%s has_doc=%s message_len=%d",
         role,

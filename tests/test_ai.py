@@ -81,6 +81,41 @@ def test_tool_definitions_hide_role_and_session() -> None:
     assert ".txt" in tools[1].description
 
 
+def test_agent_tools_and_prompt_differ_by_role_only_in_text_and_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Analyst and admin tools share names/schemas and differ only in text and role binding."""
+    analyst_tools = agent._build_tools(role="analyst", session_id="s1", user_message="hi", events=[])
+    admin_tools = agent._build_tools(role="admin", session_id="s1", user_message="hi", events=[])
+
+    assert [t.name for t in analyst_tools] == [t.name for t in admin_tools] == ["query_db", "read_file"]
+    for ana_t, adm_t in zip(analyst_tools, admin_tools, strict=True):
+        ana_props = ana_t.args_schema.model_json_schema().get("properties", {}) if ana_t.args_schema else {}
+        adm_props = adm_t.args_schema.model_json_schema().get("properties", {}) if adm_t.args_schema else {}
+        assert ana_props == adm_props
+        assert "role" not in adm_props
+        assert "session_id" not in adm_props
+
+    assert "customers_admin" not in analyst_tools[0].description
+    assert "admin/" not in analyst_tools[1].description
+    assert "customers_admin" in admin_tools[0].description
+    assert "admin/" in admin_tools[1].description
+    assert agent._build_system_prompt("analyst") == agent.SYSTEM_PROMPT
+    assert "admin" in agent._build_system_prompt("admin")
+    assert "customers_admin" in agent._build_system_prompt("admin")
+
+    captured_roles: list[str] = []
+
+    def fake_guarded(tool_name, args, role, session_id, user_message=""):
+        captured_roles.append(role)
+        return _make_event(tool_name=tool_name, verdict="ALLOW", result="ok")
+
+    monkeypatch.setattr(middleware, "guarded_call", fake_guarded)
+    analyst_tools[0].invoke({"sql": "SELECT 1 FROM customers_safe"})
+    admin_tools[0].invoke({"sql": "SELECT 1 FROM customers_admin"})
+    assert captured_roles == ["analyst", "admin"]
+
+
 def test_run_agent_allow_routes_through_guarded_call(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: list[dict[str, Any]] = []
 

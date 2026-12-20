@@ -1209,3 +1209,192 @@ Tracks local Supabase project configuration in version control for reproducible 
 **Next Steps**
 
 - Use Supabase CLI as needed for local development or remote migrations.
+
+---
+
+### Commit #023 – test(ui): add dashboard unit tests
+
+**Commit Details**
+- Hash: `149cb8622266078ee751163955a6227629a9517680670c24cd28fa4124ac50bf` (`149cb86`)
+- Date: `2026-12-20 09:29:45 +0530`
+- Author: Tanuja `<tanujaukande0@gmail.com>`
+- Category: `test`
+- Message: `test(ui): add dashboard unit tests`
+
+**Objective**
+
+Backfill documentation for historical commit `149cb86` adding comprehensive unit tests for `ui/dashboard.py` helper functions and chat request handling.
+
+**Changes Implemented**
+
+- Expanded `tests/test_dashboard.py` covering:
+  - API URL resolution (`get_api_url` defaults, env overrides, explicit argument, whitespace/slash normalization).
+  - HTTP error extraction and formatting (string details, validation lists, non-JSON/empty responses, 422/502/generic server errors).
+  - Verdict badge formatting (`ALLOW`, `BLOCK`, `WARN`, case-insensitivity, HTML escaping) and executed cell formatting.
+  - Event tool name resolution, tool trace formatting, and security events table formatting (including approval IDs, invalid events, and latency rounding).
+  - `send_chat_request` success, `doc_ids` forwarding, and 422 error handling.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `tests/test_dashboard.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `1 file changed, 940 insertions(+), 178 deletions(-)`.
+- Modules/symbols affected: `tests.test_dashboard` (testing `ui.dashboard`).
+- Technologies/dependencies involved: `pytest`, `httpx`; no new dependencies added.
+
+**Testing**
+- Tests performed: Backfill entry from Git history (tests were not re-run during this backfill commit).
+- Results: Not verified during backfill.
+
+**Development Impact**
+
+Improves unit test coverage for Member 4's Gradio dashboard helpers and API client logic.
+
+**Next Steps**
+
+- Keep dashboard tests aligned with future UI/API contract changes.
+
+---
+
+### Commit #024 – feat(ui): implement upload approval and red-team dashboard
+
+**Commit Details**
+- Hash: `8ce700f45b9e7e60a8b97dea4c7912d1ae76770bdfa1f7af8ce654fdbdbb8976` (`8ce700f`)
+- Date: `2026-12-20 09:40:43 +0530`
+- Author: Tanuja `<tanujaukande0@gmail.com>`
+- Category: `feat`
+- Message: `feat(ui): implement upload approval and red-team dashboard`
+
+**Objective**
+
+Backfill documentation for historical commit `8ce700f` implementing document upload, taint status display, human-in-the-loop approvals, and red-team tool-testing controls in `ui/dashboard.py`.
+
+**Changes Implemented**
+
+- Updated `ui/dashboard.py` with HTTP client helpers (`_make_client`, `_request_error_message`), chat submit handler (`_handle_chat_submit_ui`), document upload/clear handlers (`upload_document`, `_taint_badge`, `handle_upload`, `clear_documents`), approval workflows (`fetch_pending_approvals`, `_approval_event`, `_approval_args_summary`, `format_pending_approvals`, `refresh_pending_approvals`, `select_pending_approval`, `decide_approval`, `_event_verdict_markdown`, `handle_approval_decision`, `_approve_selected`, `_reject_selected`), and red-team testing (`load_red_team_preset`, `run_tool_test`, `handle_tool_test`).
+
+**Files Created**
+- None
+
+**Files Modified**
+- `ui/dashboard.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `1 file changed, 702 insertions(+), 298 deletions(-)`.
+- Modules/symbols affected: `ui.dashboard`.
+- Technologies/dependencies involved: `gradio`, `httpx`; no new dependencies added.
+
+**Testing**
+- Tests performed: Backfill entry from Git history (tests were not re-run during this backfill commit).
+- Results: Not verified during backfill.
+
+**Development Impact**
+
+Completes Member 4's interactive dashboard UI for document upload scanning, approval decisions, and red-team preset testing against the FastAPI gateway.
+
+**Next Steps**
+
+- Verify live end-to-end flows with FastAPI, PostgreSQL, and Groq running.
+
+---
+
+### Commit #025 – Merge pull request #3 from Prasoon-Bodke/member4-ui
+
+**Commit Details**
+- Hash: `633f515af08cc85c7b74dedeab6bce88b96d75315715c91c9b9891e9235b4aae` (`633f515`)
+- Date: `2026-12-20 12:03:27 +0530`
+- Author: Prasoon Bodke `<prasoonbodke007@gmail.com>`
+- Category: `merge`
+- Message: `Merge pull request #3 from Prasoon-Bodke/member4-ui`
+- Parents: `84320cf0ae28c5a2755363006400dd8ad55997791d60b3201c72f46f626b0f67`, `8ce700f45b9e7e60a8b97dea4c7912d1ae76770bdfa1f7af8ce654fdbdbb8976`
+
+**Objective**
+
+Backfill documentation for merge commit bringing `member4-ui` (commits `149cb86` and `8ce700f`) into `main`.
+
+**Changes Implemented**
+
+- Merged `Prasoon-Bodke/member4-ui` into `main`, integrating `ui/dashboard.py` and `tests/test_dashboard.py`.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `ui/dashboard.py`
+- `tests/test_dashboard.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `2 files changed, 1642 insertions(+), 476 deletions(-)`.
+- Modules/symbols affected: `ui.dashboard`, `tests.test_dashboard`.
+- Technologies/dependencies involved: Git merge; no new dependencies added.
+
+**Testing**
+- Tests performed: Backfill entry from Git history.
+- Results: Not verified during backfill.
+
+**Development Impact**
+
+Integrates Member 4's upload, approval, and red-team dashboard into `main`.
+
+**Next Steps**
+
+- None (merged).
+
+---
+
+### Commit #026 – Merge branch 'main' of https://github.com/Prasoon-Bodke/AgentShield
+
+**Commit Details**
+- Hash: `29580f4c6d9d67e2f92ab49c39ecd939fefb4f9c4aea10f1c8404549e6e86553` (`29580f4`)
+- Date: `2026-12-20 12:21:27 +0530`
+- Author: Shreya Chaudhari `<shreyachau21@gmail.com>`
+- Category: `merge`
+- Message: `Merge branch 'main' of https://github.com/Prasoon-Bodke/AgentShield`
+- Parents: `0ad93876b5148f163c3216ae8b20f4174f377d9e21334a20a38c178184bda46e`, `633f515af08cc85c7b74dedeab6bce88b96d75315715c91c9b9891e9235b4aae`
+
+**Objective**
+
+Backfill documentation for merge commit reconciling remote `main` (containing PR #3 `member4-ui`) with local API/ingest commits (`0ad9387`).
+
+**Changes Implemented**
+
+- Merged `origin/main` (`633f515`) into local `main` (`0ad9387`).
+
+**Files Created**
+- None
+
+**Files Modified**
+- `ui/dashboard.py`
+- `tests/test_dashboard.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `2 files changed, 1642 insertions(+), 476 deletions(-)`.
+- Modules/symbols affected: `ui.dashboard`, `tests.test_dashboard`.
+- Technologies/dependencies involved: Git merge; no new dependencies added.
+
+**Testing**
+- Tests performed: Backfill entry from Git history.
+- Results: Not verified during backfill.
+
+**Development Impact**
+
+Synchronizes Member 2's API/ingest commits and Member 4's UI merge on `main`.
+
+**Next Steps**
+
+- None (merged).

@@ -1160,3 +1160,52 @@ Hardens DB connections against runaway queries via `statement_timeout` and adds 
 **Next Steps**
 
 - Run `python scripts/check_privileges.py --matrix` against the configured database during demo verification.
+
+---
+
+### Commit #022 – chore(supabase): add local Supabase project configuration
+
+**Commit Details**
+- Hash: `94f752bff40b2da8c830b4b5d66995d4abbd1efa2291880b043578159a44032b` (`94f752b`)
+- Date: `2026-12-20 12:44:23 +0530`
+- Author: Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- Category: `chore`
+- Message: `chore(supabase): add local Supabase project configuration`
+
+**Objective**
+
+Check in the local Supabase CLI configuration directory for AgentShield while excluding `.temp/` and secret files via `supabase/.gitignore`.
+
+**Changes Implemented**
+
+- Added `supabase/.gitignore` ignoring `.branches`, `.temp`, `.env.keys`, `.env.local`, and `.env.*.local`.
+- Added `supabase/README.md` documenting local Supabase CLI usage.
+- Added `supabase/config.jsonc` with `project_id: "AgentShield"` and standard Supabase local development defaults (no hardcoded secrets; references `env(...)` placeholders).
+
+**Files Created**
+- `supabase/.gitignore`
+- `supabase/README.md`
+- `supabase/config.jsonc`
+
+**Files Modified**
+- None
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `3 files changed, 513 insertions(+)`.
+- Modules/symbols affected: Supabase local configuration (`supabase/config.jsonc`).
+- Technologies/dependencies involved: Supabase CLI configuration (JSONC); no Python dependencies added or changed.
+
+**Testing**
+- Tests performed: Scanned `supabase/config.jsonc` for hardcoded secrets/tokens/passwords (none found; only `env(...)` placeholders and standard defaults).
+- Results: Verified no secrets committed; `.temp/` properly ignored.
+
+**Development Impact**
+
+Tracks local Supabase project configuration in version control for reproducible database development across contributors.
+
+**Next Steps**
+
+- Use Supabase CLI as needed for local development or remote migrations.

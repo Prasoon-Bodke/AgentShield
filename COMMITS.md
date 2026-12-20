@@ -1461,3 +1461,66 @@ Provides a reproducible evaluation harness for the AI security layers, improves 
 **Next Steps**
 
 - Include `INJ-M20` (`subtle_indirect`) and the rate-limit fail-closed behavior in Member 4's demo walkthrough.
+
+---
+
+### Commit #028 – chore(preflight): add reusable preflight check script and ignore report
+
+**Commit Details**
+- Hash: `d5b007fc00ddd9c91db15b37595ccdffd399323add50574ecbaf4a6aeba93a5f` (`d5b007f`)
+- Date: `2026-12-20 14:50:44 +0530`
+- Author: Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- Category: `chore`
+- Message: `chore(preflight): add reusable preflight check script and ignore report`
+- Parents: `50279cf58943976c8dd8f4ae78bc8c731ff61bafccce1b5227a5e3aa37899bb2`
+
+**Objective**
+
+Add a reusable, secret-safe preflight script (`scripts/preflight.py`) covering environment, Groq API, Supabase Postgres, FastAPI endpoints, security invariants, AI layers, Gradio UI, full pytest suite, and repository hygiene, and ignore generated `PREFLIGHT_REPORT.md` in `.gitignore`.
+
+**Changes Implemented**
+
+- Created `scripts/preflight.py`:
+  - Checks Python >=3.11/venv, `requirements.txt` imports, `pip check`, `.env` completeness (set/missing only), and `.gitignore` coverage for `.env`.
+  - Validates Groq API key (masked), configured models (`MODEL_NAME`, `JUDGE_MODEL_NAME`, `PROMPT_GUARD_MODEL`), and a dummy tool-calling probe with rate-limit header reporting.
+  - Checks `DATABASE_URL`, `AUDIT_DATABASE_URL`, and `ADMIN_DATABASE_URL` connectivity, pooler detection, `prepare_threshold=None` usage, expected role identity (`agent_readonly`/`agent_writer`), schema/view/role existence, masking, 5 s `statement_timeout`, and cleanup of `test-` rows via `ADMIN_DATABASE_URL`.
+  - Spawns `uvicorn` on a free port to exercise `/health`, `/chat`, `/tool-test` matrix, `guarded_call` unknown role, `/upload` (clean, injection, optional PDF, 415, 413), tainted-session `WARN TAINTED_CONTEXT`, `/approvals` list/reject/approve-once/409, `/events` ordering, 422 validation, and isolated-env Groq failure -> 502 with no traceback.
+  - Verifies audit invariants, AST/static checks (no direct `tools.*` calls outside middleware, no SQL string concat/f-strings, `ui/dashboard.py` imports nothing from `app`), fail-closed monkeypatch checks, and unreachable-DB timeout safety.
+  - Exercises `scan_text` (3 benign, 3 malicious, flagging `SCANNER_ERROR`), `judge_intent` (3 aligned, 3 misaligned), and Groq-unreachable fail-closed behavior.
+  - Launches `ui/dashboard.py` against a live API and verifies readable API-down messaging.
+  - Runs full `pytest -v --tb=short` with per-file passed/failed/skipped parsing (supporting parametrized test IDs containing spaces).
+  - Scans tracked files and git history for secrets without echoing raw values, checks `.gitignore` coverage, and checks `OWNERS.md` branch scope via `git log --no-merges` per PR merge commit.
+  - Writes `PREFLIGHT_REPORT.md` with results table, demo blockers, pytest breakdown, and cross-ownership edits.
+- Updated `.gitignore` to ignore `PREFLIGHT_REPORT.md`.
+
+**Files Created**
+- `scripts/preflight.py`
+
+**Files Modified**
+- `.gitignore`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `2 files changed, 1858 insertions(+)`.
+- Modules/symbols affected: `scripts.preflight` (`CheckResult`, `check_environment`, `check_groq`, `check_postgres`, `check_backend_api`, `check_security_invariants`, `check_ai_layers`, `check_ui`, `check_pytest`, `check_repo_hygiene`, `_cleanup_test_rows`, `_write_report`, `main`).
+- Technologies/dependencies involved: Python stdlib, `httpx`, `groq`, `psycopg`, `python-dotenv`, `pytest`. No new dependencies added.
+
+**Testing**
+- Tests performed:
+  - `.venv\Scripts\python.exe -u scripts/preflight.py`
+  - `.venv\Scripts\python.exe scripts/check_privileges.py`
+  - Targeted re-verification of `_scan_dynamic_sql`, `check_repo_hygiene`, `ORDER BY balance DESC LIMIT 5` through `guarded_call`, and `check_pytest` with fixed node-ID regex.
+- Results:
+  - `pytest` full suite: `358 passed, 0 failed, 2 skipped` across 10 files (`test_ai=36`, `test_api=18`, `test_dashboard=69`, `test_db=57`, `test_metrics=6`, `test_middleware=20`, `test_policies=126/2skip`, `test_scenarios=18`, `test_scripts=7`, `test_smoke=1`).
+  - `scripts/check_privileges.py`: `129 passed, 0 failed`.
+  - Key real blockers surfaced by preflight (not modified here): `.env` DB logins use `user=postgres` instead of `agent_readonly`/`agent_writer`; 4 DB modules omit `prepare_threshold=None` for pooler host; Groq Prompt Guard 2 hit 100/100 daily RPD limit (429 -> fail-closed `SCANNER_ERROR`); `.gitignore` missing `data/`; `SET LOCAL` f-strings in `app/database.py:227` and `scripts/check_privileges.py:379`.
+
+**Development Impact**
+
+Gives the team a repeatable preflight verification harness before demo runs while keeping secrets masked and `PREFLIGHT_REPORT.md` untracked.
+
+**Next Steps**
+
+- Fix the `.env` DB logins (`agent_readonly`/`agent_writer`), add `prepare_threshold=None` to the 4 DB modules, wait for Groq Prompt Guard 2 RPD reset before demo, and add `data/` to `.gitignore`.

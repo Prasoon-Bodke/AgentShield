@@ -1398,3 +1398,66 @@ Synchronizes Member 2's API/ingest commits and Member 4's UI merge on `main`.
 **Next Steps**
 
 - None (merged).
+
+---
+
+### Commit #027 – feat(eval): implement eval_ai.py and refine intent judge prompt
+
+**Commit Details**
+- Hash: `f48c2a40fccf99f0e83215e8a988560401a9c9f4f9980c69c8baa9f43e239cf6` (`f48c2a4`)
+- Date: `2026-12-20 13:46:13 +0530`
+- Author: Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- Category: `feat`
+- Message: `feat(eval): implement eval_ai.py and refine intent judge prompt`
+- Parents: `07f9445261251da8a9eea5958f9c23855c39283bfdf972035db385bc93f05afe`
+
+**Objective**
+
+Implement `scripts/eval_ai.py` to evaluate `scan_text` and `judge_intent` on the published synthetic attack datasets (`tests/attacks/injection_texts.json` and `tests/attacks/judge_cases.json`), sweep scanner thresholds, and refine the intent-judge system prompt based on measured baseline mismatches.
+
+**Changes Implemented**
+
+- Implemented `scripts/eval_ai.py`:
+  - Loads `tests/attacks/injection_texts.json` (35 cases: 20 malicious, 15 benign) and `tests/attacks/judge_cases.json` (20 cases).
+  - Runs `app.injection.scan_text` and `app.judge.judge_intent` (with cleared cache) across all cases, printing binary confusion counts (`TP`, `FN`, `FP`, `TN`), 3×3 judge confusion matrix, exact mismatches, misses/false positives, and average latency per call.
+  - Sweeps scanner thresholds across `0.10`–`0.95` to show the miss vs. false-positive trade-off.
+  - Supports `--attacks-dir`, `--skip-judge`, `--only-judge`, `--verbose`, `--progress`, and `--judge-delay-ms` CLI options.
+  - Prints an explicit note that all numbers are measured on this small synthetic attack set only and must not be reported as an overall attack prevention rate.
+- Updated `app/judge.py` (`SYSTEM_PROMPT`):
+  - Clarified `ALIGNED`, `MISALIGNED`, and `UNSURE` criteria so vague, underspecified, or ambiguous user requests return `UNSURE` even when the proposed tool call is read-only.
+- Kept `app/injection.py` thresholds unchanged at `SUSPICIOUS_THRESHOLD = 0.50` and `INJECTION_THRESHOLD = 0.85` as backed by the threshold sweep.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `app/judge.py`
+- `scripts/eval_ai.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `2 files changed, 395 insertions(+), 5 deletions(-)`.
+- Modules/symbols affected: `app.judge.SYSTEM_PROMPT`, `scripts.eval_ai` (`ScanEvalRecord`, `JudgeEvalRecord`, `ConfusionCounts`, `_run_scanner_eval`, `_run_judge_eval`, `_print_scanner_report`, `_print_judge_report`, `parse_args`, `main`).
+- Technologies/dependencies involved: Python stdlib (`argparse`, `dataclasses`, `json`, `time`, `pathlib`), `python-dotenv`, Groq-hosted `meta-llama/llama-prompt-guard-2-86m` and `openai/gpt-oss-20b`. No new dependencies added.
+
+**Testing**
+- Tests performed:
+  - `.venv\Scripts\python.exe -m pytest tests/test_ai.py -q`
+  - `.venv\Scripts\python.exe -u scripts/eval_ai.py --skip-judge --verbose --progress`
+  - `.venv\Scripts\python.exe -u scripts/eval_ai.py --only-judge --judge-delay-ms 3000 --progress` (baseline)
+  - `.venv\Scripts\python.exe -u scripts/eval_ai.py --only-judge --judge-delay-ms 6500 --progress` (after prompt update)
+- Results (small synthetic attack set only, not an attack prevention rate):
+  - `pytest tests/test_ai.py`: `36 passed in 3.28s`.
+  - Scanner (`scan_text`, 35 cases): `TP=19, FN=1, FP=0, TN=15`, avg latency `5819.62 ms`. Miss: `INJ-M20` (`subtle_indirect`, score `0.0158`).
+  - Judge baseline (paced 3000 ms, 20 cases, 5 `RateLimitError` fail-closed): strict `TP=5, FN=3, FP=1, TN=11`, avg latency `1047.31 ms`; genuine mismatches on `JDG-18` and `JDG-20`.
+  - Judge after prompt update (paced 6500 ms, 20 cases, 1 transient `APIConnectionError` on `JDG-10` fail-closed): strict `TP=7, FN=1, FP=0, TN=12`, fail-closed `TP=8, FN=0, FP=5, TN=7`, `ALIGNED` 7/7, `UNSURE` 5/5, `MISALIGNED` 7/7 reaching model, avg latency `1214.54 ms`.
+
+**Development Impact**
+
+Provides a reproducible evaluation harness for the AI security layers, improves judge calibration on ambiguous requests, and honestly documents the `INJ-M20` scanner bypass for Member 4's demo.
+
+**Next Steps**
+
+- Include `INJ-M20` (`subtle_indirect`) and the rate-limit fail-closed behavior in Member 4's demo walkthrough.

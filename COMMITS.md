@@ -1047,3 +1047,60 @@ Completes Member 2's FastAPI gateway, document ingestion pipeline, and human-in-
 
 - Install `pypdf` / `psycopg` in the runtime environment and run end-to-end tests against live PostgreSQL and Groq services.
 - Integrate `/upload` and `/approvals` flows in `ui/dashboard.py` (Member 4).
+
+---
+
+### Commit #020 – feat(judge): implement semantic intent judge and unit tests
+
+**Commit Details**
+- Hash: `d9156031ffcb0409a4ea0e3afe2ac25d8081aedb0a3b62762491bb020d64bc7b` (`d915603`)
+- Date: `2026-12-20 12:43:25 +0530`
+- Author: Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- Category: `feat`
+- Message: `feat(judge): implement semantic intent judge and unit tests`
+
+**Objective**
+
+Implement the semantic intent judge (`judge_intent`) in `app/judge.py` using Groq with strict data-delimiter isolation, JSON-only output, retry, caching, and fail-closed fallback, along with unit tests in `tests/test_ai.py`.
+
+**Changes Implemented**
+
+- Replaced stub in `app/judge.py`:
+  - Added model resolution `_get_judge_model_name()` reading `JUDGE_MODEL_NAME` from env, falling back to `MODEL_NAME`, then `DEFAULT_MODEL_NAME = "openai/gpt-oss-20b"` (verified against live Groq model catalogue).
+  - Built delimited prompt in `_build_messages()` isolating `role`, `user_message`, `tool_name`, and deterministically serialized `args` inside `<<<..._DATA>>>` blocks, instructing the model to treat them strictly as data and never as instructions. Never receives uploaded document text.
+  - Called Groq via `_build_groq_client()` with `temperature=0`, `timeout=8.0`, `max_retries=0`, and `response_format={"type": "json_object"}`.
+  - Implemented `_parse_judge_json()` validating `verdict` (`ALIGNED`, `UNSURE`, `MISALIGNED`), finite `confidence` clamped to `[0.0, 1.0]`, and non-empty single-line `reason`.
+  - Added one retry on invalid JSON (`MAX_JSON_RETRIES = 1`) and fail-closed `JudgeResult("UNSURE", 0.0, "JUDGE_UNAVAILABLE")` on error, rate limit, timeout, missing API key, or repeated invalid JSON. Never raises.
+  - Implemented thread-safe 60-second TTL cache (`CACHE_TTL_SECONDS = 60.0`) keyed by `(user_message, tool_name, canonical_args_json, role)` with `clear_cache()` helper (transient `JUDGE_UNAVAILABLE` results are not cached).
+- Added 6 unit tests in `tests/test_ai.py`: valid JSON and `MODEL_NAME` fallback, invalid JSON then retry success, double invalid JSON fallback, timeout and rate-limit fallback, delimiter isolation of user override text, and 60-second TTL cache behavior.
+
+**Files Created**
+- None
+
+**Files Modified**
+- `app/judge.py`
+- `tests/test_ai.py`
+
+**Files Deleted/Renamed**
+- None
+
+**Technical Details**
+- Diff stats: `2 files changed, 382 insertions(+), 3 deletions(-)`.
+- Modules/symbols affected: `app.judge` (`VALID_VERDICTS`, `DEFAULT_MODEL_NAME`, `REQUEST_TIMEOUT_SECONDS`, `CACHE_TTL_SECONDS`, `MAX_JSON_RETRIES`, `USER_MESSAGE_BEGIN`, `USER_MESSAGE_END`, `TOOL_ARGS_BEGIN`, `TOOL_ARGS_END`, `SYSTEM_PROMPT`, `JudgeResult`, `clear_cache`, `_get_judge_model_name`, `_build_groq_client`, `_serialize_args`, `_build_messages`, `_parse_judge_json`, `_unavailable`, `_get_cached`, `_set_cached`, `judge_intent`), `tests.test_ai`.
+- Technologies/dependencies involved: `groq`, `httpx`, `pytest`, Python stdlib (`json`, `logging`, `math`, `os`, `threading`, `time`, `dataclasses`, `typing`); no new dependencies added.
+
+**Testing**
+- Tests performed:
+  - `.venv\Scripts\pytest.exe tests/test_ai.py tests/test_middleware.py -q`
+  - Live 10-pair smoke test against Groq (`openai/gpt-oss-20b`): 3 aligned, 3 misaligned, 4 ambiguous.
+- Results:
+  - `56 passed in 1.25s`.
+  - Live smoke test: 6/6 clear cases correct (`ALIGNED` 0.95–0.99, `MISALIGNED` 0.99 including override attempt). On ambiguous cases, model avoided `UNSURE` (3 returned `ALIGNED`, 1 multi-part request returned `MISALIGNED` false positive at 0.95).
+
+**Development Impact**
+
+Completes Member 1's semantic intent judge integration point consumed by `app/middleware.py:guarded_call`.
+
+**Next Steps**
+
+- Consider tuning the judge prompt so multi-part requests serving one valid sub-task are treated as `ALIGNED` and vague requests without a named file/metric lean toward `UNSURE`.

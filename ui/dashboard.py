@@ -956,14 +956,13 @@ def handle_refresh_overview(
 
 def build_dashboard() -> gr.Blocks:
     """Build the Gradio dashboard with chat, upload, approvals and red-team tabs."""
-    api_url = get_api_url()
     with gr.Blocks(title="AgentShield Security Dashboard") as demo:
         gr.Markdown(
             f"""
             <div class="agentshield-header">
               <h2 style="margin:0;">AgentShield — Security Dashboard</h2>
               <p style="margin:.25rem 0 0 0;">Zero-trust runtime security monitor for AI agents<br>
-              Backend: <code>{html.escape(api_url)}</code> &nbsp; Verdicts:
+              Verdicts:
               {format_verdict_badge("ALLOW")} {format_verdict_badge("BLOCK")} {format_verdict_badge("WARN")}</p>
             </div>
             """

@@ -1966,3 +1966,35 @@ Brings Section 9 (Repo hygiene) of `scripts/preflight.py` to 4/4 PASS with zero 
 
 **Pending Work / Next Steps**
 - Run the 7 skipped live-DB E2E tests after initializing Supabase with the new view and role.
+
+---
+
+### Commit #039 – style(ui): remove backend URL label from dashboard header
+
+- **Commit Hash:** `88e668344c042e695a76027fca5bca88f6fbf369fe79fc32fa78408cabf0f96b` (`88e6683`)
+- **Commit Message:** `style(ui): remove backend URL label from dashboard header`
+- **Date:** 2026-12-21 18:00:01 +0530
+- **Author:** Prasoon Bodke
+- **Objective:** Remove the visible `Backend: http://127.0.0.1:8000` label from the Gradio dashboard header while keeping all navbar tabs intact.
+
+**Detailed Implementation Summary**
+- `ui/dashboard.py`: Removed the unused `api_url = get_api_url()` local variable and the `Backend: <code>{html.escape(api_url)}</code> &nbsp; ` snippet from the header markdown in `build_dashboard()`.
+
+**Files Created/Modified/Deleted**
+- Modified: `ui/dashboard.py`
+- Created: None
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `1 file changed, 1 insertion(+), 2 deletions(-)`.
+- Modules/symbols affected: `ui/dashboard.py:build_dashboard`.
+- Technologies/dependencies involved: Gradio, Python standard library (`html`).
+
+**Testing & Results**
+- `.\.venv\Scripts\python.exe -m pytest tests/test_dashboard.py`: `69 passed in 27.45s`.
+
+**Development Impact**
+- Cleans up the dashboard header so the backend URL is no longer displayed in the UI. All backend communication remains configured via `get_api_url()`.
+
+**Pending Work / Next Steps**
+- None.

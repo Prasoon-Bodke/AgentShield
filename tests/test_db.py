@@ -1281,3 +1281,414 @@ def test_run_readonly_query_role_url_routing_and_no_fallback(
     with pytest.raises(database.DatabaseError, match="Unsupported database role"):
         database.run_readonly_query("SELECT id FROM customers_safe LIMIT 1", role="guest")
     assert seen_urls == []
+
+
+# ---------------------------------------------------------------------------
+# Append-only hash-chained audit log tests (mocked PostgreSQL)
+# ---------------------------------------------------------------------------
+
+
+class FakeAuditChainStore:
+    """Thread-safe fake PostgreSQL store simulating advisory lock, seq, and append-only trigger."""
+
+    def __init__(self, *, trigger_enabled: bool = True, writer_can_mutate: bool = False) -> None:
+        self.advisory_lock = threading.Lock()
+        self.rows: list[dict[str, Any]] = []
+        self.next_seq = 1
+        self.trigger_enabled = trigger_enabled
+        self.writer_can_mutate = writer_can_mutate
+        self.executed: list[tuple[str, str, tuple[Any, ...] | None]] = []
+        self.rollbacks = 0
+        self.commits = 0
+        self.last_schema_seen: str | None = None
+
+    def connect(self, url: str, **kwargs: Any) -> _FakeAuditConn:
+        return _FakeAuditConn(self)
+
+
+class _FakeAuditConn:
+    def __init__(self, store: FakeAuditChainStore) -> None:
+        self.store = store
+        self.read_only = False
+        self._holds_lock = False
+        self._pending: dict[str, Any] | None = None
+
+    def __enter__(self) -> _FakeAuditConn:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if exc_type is not None:
+            self.rollback()
+        self._release_lock()
+
+    def _release_lock(self) -> None:
+        if self._holds_lock:
+            self._holds_lock = False
+            self.store.advisory_lock.release()
+
+    def cursor(self) -> _FakeAuditCur:
+        return _FakeAuditCur(self)
+
+    def commit(self) -> None:
+        if self._pending is not None:
+            row = self._pending
+            row["seq"] = self.store.next_seq
+            self.store.next_seq += 1
+            self.store.rows.append(row)
+            self._pending = None
+        self.store.commits += 1
+        self._release_lock()
+
+    def rollback(self) -> None:
+        self._pending = None
+        self.store.rollbacks += 1
+        self._release_lock()
+
+
+class _FakeAuditCur:
+    def __init__(self, conn: _FakeAuditConn) -> None:
+        self.conn = conn
+        self.store = conn.store
+        self._result_rows: list[Any] = []
+
+    def __enter__(self) -> _FakeAuditCur:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        return None
+
+    def execute(self, sql: Any, params: tuple[Any, ...] | None = None) -> None:
+        sql_text = sql.as_string(None) if hasattr(sql, "as_string") else str(sql)
+        normalized = " ".join(sql_text.split())
+        self._result_rows = []
+        self.store.executed.append((normalized, sql_text, params))
+
+        if "pg_advisory_xact_lock" in normalized:
+            assert params is not None
+            self.store.advisory_lock.acquire()
+            self.conn._holds_lock = True
+            return
+
+        if '"audit_test"."security_events"' in sql_text:
+            self.store.last_schema_seen = "audit_test"
+        elif '"public"."security_events"' in sql_text:
+            self.store.last_schema_seen = "public"
+
+        if normalized.startswith("SELECT row_hash FROM"):
+            if self.store.rows:
+                self._result_rows = [(self.store.rows[-1]["row_hash"],)]
+            return
+
+        if normalized.startswith("INSERT INTO"):
+            assert params is not None
+            (
+                event_id,
+                timestamp,
+                session_id,
+                role,
+                tool_name,
+                tool_args_summary,
+                verdict,
+                layer,
+                reason,
+                executed,
+                approval_id,
+                latency_ms,
+                result,
+                error,
+                stage,
+                owasp_category,
+                root_intent,
+                canon,
+                prev_hash,
+                row_hash,
+            ) = params
+            self.conn._pending = {
+                "event_id": event_id,
+                "timestamp": timestamp,
+                "session_id": session_id,
+                "role": role,
+                "tool_name": tool_name,
+                "tool_args_summary": tool_args_summary,
+                "verdict": verdict,
+                "layer": layer,
+                "reason": reason,
+                "executed": executed,
+                "approval_id": approval_id,
+                "latency_ms": latency_ms,
+                "result": result.obj if isinstance(result, FakeJsonb) else result,
+                "error": error,
+                "stage": stage,
+                "owasp_category": owasp_category,
+                "root_intent": root_intent,
+                "canon": canon,
+                "prev_hash": prev_hash,
+                "row_hash": row_hash,
+            }
+            return
+
+        if normalized.startswith("SELECT seq, event_id, prev_hash, canon, row_hash FROM"):
+            self._result_rows = [
+                {
+                    "seq": r["seq"],
+                    "event_id": r["event_id"],
+                    "prev_hash": r["prev_hash"],
+                    "canon": r["canon"],
+                    "row_hash": r["row_hash"],
+                }
+                for r in sorted(self.store.rows, key=lambda x: x["seq"])
+            ]
+            return
+
+        if normalized.startswith("UPDATE "):
+            if not self.store.writer_can_mutate:
+                err = FakePsycopgError("permission denied for table security_events")
+                err.sqlstate = "42501"  # type: ignore[attr-defined]
+                raise err
+            if self.store.trigger_enabled:
+                raise FakePsycopgError("audit log is append-only")
+            if self.store.rows:
+                self.store.rows[0]["reason"] = "TAMPERED_DEMO"
+            return
+
+        if normalized.startswith("DELETE ") or normalized.startswith("TRUNCATE "):
+            err = FakePsycopgError("permission denied for table security_events")
+            err.sqlstate = "42501"  # type: ignore[attr-defined]
+            raise err
+
+        if normalized.startswith("SELECT seq,"):
+            rows = list(self.store.rows)
+            if params is not None:
+                limit = params[-1]
+                filter_vals = list(params[:-1])
+                idx = 0
+                if "session_id = %s" in normalized:
+                    # Support one or two session_id clauses.
+                    for _ in range(normalized.count("session_id = %s")):
+                        val = filter_vals[idx]
+                        idx += 1
+                        rows = [r for r in rows if r["session_id"] == val]
+                if "verdict = %s" in normalized:
+                    val = filter_vals[idx]
+                    idx += 1
+                    rows = [r for r in rows if r["verdict"] == val]
+                if "tool_name = %s" in normalized:
+                    val = filter_vals[idx]
+                    idx += 1
+                    rows = [r for r in rows if r["tool_name"] == val]
+                if "stage = %s" in normalized:
+                    val = filter_vals[idx]
+                    idx += 1
+                    rows = [r for r in rows if r["stage"] == val]
+                if "owasp_category = %s" in normalized:
+                    val = filter_vals[idx]
+                    idx += 1
+                    rows = [r for r in rows if r["owasp_category"] == val]
+                rows.sort(key=lambda r: (r["timestamp"], r["seq"]), reverse=True)
+                rows = rows[:limit]
+            self._result_rows = [dict(r) for r in rows]
+            return
+
+        raise AssertionError(f"Unexpected audit SQL in fake store: {normalized}")
+
+    def fetchone(self) -> Any:
+        return self._result_rows[0] if self._result_rows else None
+
+    def fetchall(self) -> list[Any]:
+        return list(self._result_rows)
+
+
+def _install_fake_audit_store(
+    monkeypatch: pytest.MonkeyPatch,
+    store: FakeAuditChainStore,
+    schema: str = "audit_test",
+) -> None:
+    from app import audit
+
+    monkeypatch.setenv("AUDIT_DATABASE_URL", FAKE_AUDIT_URL)
+    monkeypatch.setenv("AUDIT_SCHEMA", schema)
+    monkeypatch.setattr(audit, "Jsonb", FakeJsonb)
+    monkeypatch.setattr(audit, "pg_sql", None)
+    monkeypatch.setattr(
+        audit,
+        "psycopg",
+        types.SimpleNamespace(
+            connect=store.connect,
+            Error=FakePsycopgError,
+            OperationalError=FakeOperationalError,
+        ),
+    )
+
+
+def _sample_audit_event(idx: int, **overrides: Any) -> dict[str, Any]:
+    event: dict[str, Any] = {
+        "event_id": f"evt-chain-{idx}",
+        "session_id": f"sess-{idx % 3}",
+        "role": "analyst",
+        "tool_name": "query_db" if idx % 2 == 0 else "read_file",
+        "tool_args_summary": f"arg={idx}",
+        "verdict": "ALLOW" if idx % 2 == 0 else "BLOCK",
+        "layer": "POLICY",
+        "stage": "DETERMINISTIC",
+        "owasp_category": "ASI02" if idx % 2 else None,
+        "root_intent": "Inspect demo data",
+        "reason": f"reason-{idx}",
+        "executed": idx % 2 == 0,
+        "latency_ms": float(idx),
+    }
+    event.update(overrides)
+    return event
+
+
+def test_audit_chain_intact_after_20_inserts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """20 sequential inserts form an unbroken SHA-256 chain starting at GENESIS."""
+    from app import audit
+
+    store = FakeAuditChainStore()
+    _install_fake_audit_store(monkeypatch, store, schema="audit_test")
+
+    for i in range(20):
+        audit.log_event(_sample_audit_event(i))
+
+    assert len(store.rows) == 20
+    assert store.rows[0]["prev_hash"] == audit.GENESIS_HASH
+    assert store.last_schema_seen == "audit_test"
+    for prev, curr in zip(store.rows, store.rows[1:]):
+        assert curr["prev_hash"] == prev["row_hash"]
+
+    verdict = audit.verify_chain()
+    assert verdict == {"intact": True, "rows": 20, "broken_at": None}
+
+
+def test_audit_chain_5_concurrent_threads_stay_linear(monkeypatch: pytest.MonkeyPatch) -> None:
+    """5 concurrent writers serialized by pg_advisory_xact_lock produce one linear chain."""
+    from app import audit
+
+    store = FakeAuditChainStore()
+    _install_fake_audit_store(monkeypatch, store, schema="audit_test")
+
+    errors: list[Exception] = []
+
+    def worker(worker_id: int) -> None:
+        try:
+            for j in range(4):
+                audit.log_event(_sample_audit_event(worker_id * 100 + j))
+        except Exception as exc:  # pragma: no cover - log_event must never raise
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+
+    assert errors == []
+    assert len(store.rows) == 20
+    assert audit.verify_chain() == {"intact": True, "rows": 20, "broken_at": None}
+
+
+def test_audit_verify_chain_detects_tampered_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Editing a stored row (simulating admin edit with trigger disabled) breaks verify_chain."""
+    from app import audit
+
+    store = FakeAuditChainStore()
+    _install_fake_audit_store(monkeypatch, store, schema="audit_test")
+
+    for i in range(5):
+        audit.log_event(_sample_audit_event(i))
+
+    # Tamper with row 3 (seq=3) as if admin disabled the trigger and edited canon.
+    target = store.rows[2]
+    target["canon"] = target["canon"].replace("reason-2", "reason-FORGED")
+
+    res = audit.verify_chain()
+    assert res == {"intact": False, "rows": 5, "broken_at": 3}
+
+
+def test_audit_tamper_demo_is_refused_and_rolls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """tamper_demo attempts UPDATE as agent_writer, reports refusal, and always rolls back."""
+    from app import audit
+
+    store = FakeAuditChainStore(writer_can_mutate=False, trigger_enabled=True)
+    _install_fake_audit_store(monkeypatch, store, schema="audit_test")
+    audit.log_event(_sample_audit_event(1))
+
+    before_rollbacks = store.rollbacks
+    res = audit.tamper_demo()
+    assert res["attempted"] is True
+    assert res["refused"] is True
+    assert "permission denied" in (res["error"] or "").lower()
+    assert store.rollbacks == before_rollbacks + 1
+
+    # Also verify trigger refusal path if role had UPDATE privilege.
+    store_trigger = FakeAuditChainStore(writer_can_mutate=True, trigger_enabled=True)
+    _install_fake_audit_store(monkeypatch, store_trigger, schema="audit_test")
+    audit.log_event(_sample_audit_event(1))
+    res2 = audit.tamper_demo()
+    assert res2 == {
+        "attempted": True,
+        "refused": True,
+        "error": "audit log is append-only",
+    }
+
+
+def test_audit_log_event_never_raises_on_db_or_config_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """log_event must swallow missing URL, missing psycopg, and driver errors."""
+    from app import audit
+
+    monkeypatch.delenv("AUDIT_DATABASE_URL", raising=False)
+    audit.log_event(_sample_audit_event(1))  # must not raise
+
+    monkeypatch.setenv("AUDIT_DATABASE_URL", FAKE_AUDIT_URL)
+    monkeypatch.setattr(audit, "psycopg", None)
+    audit.log_event(_sample_audit_event(2))  # must not raise
+
+    def boom_connect(url: str, **kwargs: Any) -> Any:
+        raise FakeOperationalError(f"down {url}")
+
+    monkeypatch.setattr(
+        audit,
+        "psycopg",
+        types.SimpleNamespace(
+            connect=boom_connect,
+            Error=FakePsycopgError,
+            OperationalError=FakeOperationalError,
+        ),
+    )
+    audit.log_event(_sample_audit_event(3))  # must not raise
+
+
+def test_audit_get_recent_events_filters_and_invalid_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """get_recent_events supports verdict, tool, stage, owasp, and session filters."""
+    from app import audit
+
+    store = FakeAuditChainStore()
+    _install_fake_audit_store(monkeypatch, store, schema="audit_test")
+
+    for i in range(6):
+        audit.log_event(_sample_audit_event(i))
+
+    filtered = audit.get_recent_events(
+        limit=20,
+        verdict="block",
+        tool="read_file",
+        stage="deterministic",
+        owasp="asi02",
+        session="sess-1",
+    )
+    assert len(filtered) == 1
+    assert filtered[0]["event_id"] == "evt-chain-1"
+    assert filtered[0]["verdict"] == "BLOCK"
+    assert filtered[0]["owasp_category"] == "ASI02"
+    assert filtered[0]["stage"] == "DETERMINISTIC"
+    assert filtered[0]["root_intent"] == "Inspect demo data"
+    assert filtered[0]["prev_hash"] is not None
+    assert filtered[0]["row_hash"] is not None
+
+    monkeypatch.setenv("AUDIT_SCHEMA", "public; DROP TABLE customers; --")
+    with pytest.raises(audit.AuditError, match="AUDIT_SCHEMA"):
+        audit.verify_chain()

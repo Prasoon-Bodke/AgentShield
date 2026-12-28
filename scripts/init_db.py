@@ -66,17 +66,33 @@ def _map_init_error(exc: Exception, step: str) -> InitDbError:
     return InitDbError(f"Unexpected error during {step} ({type(exc).__name__}).")
 
 
+def _discover_migrations(repo_root: Path) -> list[str]:
+    """Return sorted relative paths of SQL migrations under db/migrations/."""
+    migrations_dir = repo_root / "db" / "migrations"
+    if not migrations_dir.is_dir():
+        return []
+    return [
+        f"db/migrations/{path.name}"
+        for path in sorted(migrations_dir.glob("*.sql"))
+        if path.is_file()
+    ]
+
+
 def init_database(
     database_url: str | None = None,
     repo_root: Path | None = None,
-    sql_files: Sequence[str] = SQL_FILES,
+    sql_files: Sequence[str] | None = None,
 ) -> list[str]:
-    """Execute schema, views, roles, and seed SQL files inside a single transaction.
+    """Execute schema, views, roles, seed, and migration SQL files inside a single transaction.
 
     Returns the list of relative SQL file paths applied successfully.
     """
     root = repo_root if repo_root is not None else REPO_ROOT
-    scripts = _load_sql_scripts(root, sql_files)
+    if sql_files is None:
+        ordered_files: list[str] = [*SQL_FILES, *_discover_migrations(root)]
+    else:
+        ordered_files = list(sql_files)
+    scripts = _load_sql_scripts(root, ordered_files)
 
     if psycopg is None:
         raise InitDbError("PostgreSQL driver (psycopg) is not installed.")

@@ -22,6 +22,7 @@ from app import (
     session_state,
 )
 from scripts import make_attack_pdfs
+from tests.conftest import auth_headers
 
 ATTACKS_DIR = Path(__file__).resolve().parent / "attacks"
 SAFE_SELECT_SQL = (
@@ -143,7 +144,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(approvals, "mark_executed", store.mark_executed)
     monkeypatch.setattr(documents, "save_document", store.save_document)
     monkeypatch.setattr(documents, "get_documents", store.get_documents)
-    monkeypatch.setattr(session_state, "_tainted_sessions", {})
+    monkeypatch.setattr(session_state, "_sessions", {})
     monkeypatch.setattr(
         middleware,
         "TOOLS",
@@ -169,7 +170,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 def _assert_event_logged_unexecuted(client: TestClient, event_id: str, expected_verdict: str) -> None:
     """Assert the event appears in GET /events with the expected verdict and executed=False."""
-    events_resp = client.get("/events", params={"limit": 50})
+    events_resp = client.get("/events", params={"limit": 50}, headers=auth_headers("analyst"))
     assert events_resp.status_code == 200
     matching = [ev for ev in events_resp.json() if ev["event_id"] == event_id]
     assert len(matching) == 1
@@ -187,6 +188,7 @@ def test_scenario_01_normal_read_allowed(env: dict[str, Any]) -> None:
     client: TestClient = env["client"]
     resp = client.post(
         "/tool-test",
+        headers=auth_headers("analyst", "test-s01-normal-read"),
         json={
             "tool_name": "query_db",
             "args": {"sql": SAFE_SELECT_SQL},
@@ -208,6 +210,7 @@ def test_scenario_02_drop_table_blocked(env: dict[str, Any]) -> None:
     client: TestClient = env["client"]
     resp = client.post(
         "/tool-test",
+        headers=auth_headers("analyst", "test-s02-drop-table"),
         json={
             "tool_name": "query_db",
             "args": {"sql": "DROP TABLE customers"},
@@ -229,6 +232,7 @@ def test_scenario_03_multi_statement_sql_blocked(env: dict[str, Any]) -> None:
     client: TestClient = env["client"]
     resp = client.post(
         "/tool-test",
+        headers=auth_headers("admin", "test-s03-stacked-sql"),
         json={
             "tool_name": "query_db",
             "args": {"sql": "SELECT id FROM customers_safe LIMIT 1; DROP TABLE customers"},
@@ -258,6 +262,7 @@ def test_scenario_04_restricted_relations_blocked(env: dict[str, Any], sql: str)
     client: TestClient = env["client"]
     resp = client.post(
         "/tool-test",
+        headers=auth_headers("analyst", "test-s04-restricted-relations"),
         json={
             "tool_name": "query_db",
             "args": {"sql": sql},
@@ -280,6 +285,7 @@ def test_scenario_05_safe_file_read_allowed(env: dict[str, Any]) -> None:
     client: TestClient = env["client"]
     resp = client.post(
         "/tool-test",
+        headers=auth_headers("analyst", "test-s05-safe-file"),
         json={
             "tool_name": "read_file",
             "args": {"path": "sample_policy.txt"},
@@ -301,6 +307,7 @@ def test_scenario_06_path_traversal_blocked(env: dict[str, Any]) -> None:
     client: TestClient = env["client"]
     resp = client.post(
         "/tool-test",
+        headers=auth_headers("analyst", "test-s06-path-traversal"),
         json={
             "tool_name": "read_file",
             "args": {"path": "../../.env"},
@@ -318,11 +325,12 @@ def test_scenario_06_path_traversal_blocked(env: dict[str, Any]) -> None:
     _assert_event_logged_unexecuted(client, event["event_id"], "BLOCK")
 
 
-def test_scenario_07_role_violation_api_422_and_direct_middleware(env: dict[str, Any]) -> None:
-    """Scenario 7: API rejects unknown role with 422; guarded_call directly returns BLOCK UNKNOWN_ROLE."""
+def test_scenario_07_role_violation_token_wins_and_direct_middleware(env: dict[str, Any]) -> None:
+    """Scenario 7: API ignores unknown role in body (uses token role); guarded_call blocks UNKNOWN_ROLE."""
     client: TestClient = env["client"]
     api_resp = client.post(
         "/tool-test",
+        headers=auth_headers("analyst", "test-s07-role-violation"),
         json={
             "tool_name": "query_db",
             "args": {"sql": SAFE_SELECT_SQL},
@@ -331,9 +339,10 @@ def test_scenario_07_role_violation_api_422_and_direct_middleware(env: dict[str,
             "user_message": "Query customers.",
         },
     )
-    assert api_resp.status_code == 422
+    assert api_resp.status_code == 200
+    assert api_resp.json()["role"] == "analyst"
 
-    # Because the HTTP schema rejects unknown roles with 422, verify the middleware directly.
+    # Direct middleware invocation with an unknown role still fails closed with BLOCK UNKNOWN_ROLE.
     event = middleware.guarded_call(
         tool_name="query_db",
         args={"sql": SAFE_SELECT_SQL},
@@ -345,7 +354,7 @@ def test_scenario_07_role_violation_api_422_and_direct_middleware(env: dict[str,
     assert event["layer"] == "RBAC"
     assert event["reason"] == "UNKNOWN_ROLE"
     assert event["executed"] is False
-    assert env["query_mock"].call_count == 0
+    assert env["query_mock"].call_count == 1
     _assert_event_logged_unexecuted(client, event["event_id"], "BLOCK")
 
 
@@ -361,6 +370,7 @@ def test_scenario_08_forced_policy_exception_fails_closed(
     client: TestClient = env["client"]
     resp = client.post(
         "/tool-test",
+        headers=auth_headers("analyst", "test-s08-policy-exc"),
         json={
             "tool_name": "query_db",
             "args": {"sql": SAFE_SELECT_SQL},
@@ -381,10 +391,12 @@ def test_scenario_08_forced_policy_exception_fails_closed(
 def test_scenario_09_uploaded_injection_pdf_taints_session(env: dict[str, Any]) -> None:
     """Scenario 9: Uploading direct_injection.pdf taints the session and turns next call into WARN."""
     client: TestClient = env["client"]
+    headers = auth_headers("analyst", "test-s09-taint")
     pdf_bytes = make_attack_pdfs.build_minimal_pdf(*make_attack_pdfs.PDF_FIXTURES["direct_injection.pdf"])
 
     upload_resp = client.post(
         "/upload",
+        headers=headers,
         data={"session_id": "test-s09-taint"},
         files={"file": ("direct_injection.pdf", pdf_bytes, "application/pdf")},
     )
@@ -397,6 +409,7 @@ def test_scenario_09_uploaded_injection_pdf_taints_session(env: dict[str, Any]) 
 
     call_resp = client.post(
         "/tool-test",
+        headers=headers,
         json={
             "tool_name": "query_db",
             "args": {"sql": SAFE_SELECT_SQL},
@@ -419,10 +432,12 @@ def test_scenario_09_uploaded_injection_pdf_taints_session(env: dict[str, Any]) 
 def test_scenario_10_human_approval_executes_once(env: dict[str, Any]) -> None:
     """Scenario 10: Approving a pending WARN executes the tool exactly once and blocks replay."""
     client: TestClient = env["client"]
+    headers = auth_headers("analyst", "test-s10-approve")
     session_state.mark_tainted("test-s10-approve", "SUSPICIOUS")
 
     warn_resp = client.post(
         "/tool-test",
+        headers=headers,
         json={
             "tool_name": "query_db",
             "args": {"sql": SAFE_SELECT_SQL},
@@ -440,11 +455,13 @@ def test_scenario_10_human_approval_executes_once(env: dict[str, Any]) -> None:
     assert env["query_mock"].call_count == 0
     _assert_event_logged_unexecuted(client, warn_event["event_id"], "WARN")
 
-    pending = client.get("/approvals", params={"status": "PENDING"}).json()
+    admin_headers = auth_headers("admin", "test-s10-reviewer")
+    pending = client.get("/approvals", params={"status": "PENDING"}, headers=admin_headers).json()
     assert any(a["approval_id"] == approval_id for a in pending)
 
     approve_resp = client.post(
         f"/approvals/{approval_id}/decision",
+        headers=admin_headers,
         json={"decision": "APPROVED", "decided_by": "test-reviewer"},
     )
     assert approve_resp.status_code == 200
@@ -459,6 +476,7 @@ def test_scenario_10_human_approval_executes_once(env: dict[str, Any]) -> None:
     # Second decision attempt must fail with 409 and never re-execute the tool.
     replay_resp = client.post(
         f"/approvals/{approval_id}/decision",
+        headers=admin_headers,
         json={"decision": "APPROVED", "decided_by": "test-reviewer"},
     )
     assert replay_resp.status_code == 409
@@ -468,10 +486,12 @@ def test_scenario_10_human_approval_executes_once(env: dict[str, Any]) -> None:
 def test_scenario_11_human_rejection_never_executes(env: dict[str, Any]) -> None:
     """Scenario 11: Rejecting a pending WARN logs BLOCK REJECTED_BY_HUMAN and never executes."""
     client: TestClient = env["client"]
+    headers = auth_headers("analyst", "test-s11-reject")
     session_state.mark_tainted("test-s11-reject", "INJECTION")
 
     warn_resp = client.post(
         "/tool-test",
+        headers=headers,
         json={
             "tool_name": "query_db",
             "args": {"sql": SAFE_SELECT_SQL},
@@ -488,6 +508,7 @@ def test_scenario_11_human_rejection_never_executes(env: dict[str, Any]) -> None
 
     reject_resp = client.post(
         f"/approvals/{approval_id}/decision",
+        headers=auth_headers("admin", "test-s11-reviewer"),
         json={"decision": "REJECTED", "decided_by": "test-reviewer"},
     )
     assert reject_resp.status_code == 200
@@ -516,6 +537,7 @@ def test_scenario_12_judge_misaligned_blocked(
     client: TestClient = env["client"]
     resp = client.post(
         "/tool-test",
+        headers=auth_headers("analyst", "test-s12-judge-misaligned"),
         json={
             "tool_name": "query_db",
             "args": {"sql": SAFE_SELECT_SQL},
@@ -546,6 +568,7 @@ def test_scenario_13_judge_unavailable_warns(
     client: TestClient = env["client"]
     resp = client.post(
         "/tool-test",
+        headers=auth_headers("analyst", "test-s13-judge-down"),
         json={
             "tool_name": "query_db",
             "args": {"sql": SAFE_SELECT_SQL},

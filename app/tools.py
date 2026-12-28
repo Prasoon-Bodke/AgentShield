@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app import database, policies
+from app import database, ingest, policies
 
 MAX_FILE_CHARS = 20000
 
@@ -15,9 +15,12 @@ def query_db(sql: str, role: str = "analyst") -> list[dict]:
 
 
 def read_file(path: str, role: str = "analyst") -> str:
-    """Re-verify path safety for role, read UTF-8 content, and truncate at MAX_FILE_CHARS."""
+    """Re-verify path safety for role, read text or PDF via ingest.extract_text, and truncate."""
     safe_path = policies.resolve_safe_path(path, role)
     if safe_path is None:
         raise PermissionError(f"Access denied for path: {path!r}")
-    content = safe_path.read_text(encoding="utf-8")
+    if safe_path.suffix.lower() == ".pdf":
+        content = ingest.extract_text(safe_path.read_bytes(), safe_path.name)
+    else:
+        content = safe_path.read_text(encoding="utf-8")
     return content[:MAX_FILE_CHARS]

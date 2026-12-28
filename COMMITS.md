@@ -2086,3 +2086,48 @@ Brings Section 9 (Repo hygiene) of `scripts/preflight.py` to 4/4 PASS with zero 
 - Wire `eval/runner.py` to live `guarded_call` v2, `app/ingress.py`, `app/quarantine.py`, `app/egress_dlp.py`, `app/llm_cache.py`, and `SandboxExecutor` once Members 1–3 land those modules.
 - Optionally approve fetching verbatim upstream dataset snapshots if exact source rows are needed instead of adapted synthetic cases.
 - Create `.venv` and install project dependencies before running the full `pytest` suite.
+
+
+---
+
+### Commit #042 – feat(ui): add authenticated dashboard, live trace and audit controls
+
+- **Commit Hash:** `330656a665ee01c8dde0ddee548119128e04844ecc683f2165fd8a933128d9f6` (`330656a`)
+- **Commit Message:** `feat(ui): add authenticated dashboard, live trace and audit controls`
+- **Date:** `2026-12-28 19:14:46 +0530`
+- **Author:** Bhumika Kulkarni `<YOUR_GITHUB_EMAIL>`
+- **Objective:** Implement Member 4 Task 4.2 (Dashboard v2 Part 1) with authenticated Bearer sessions, live security trace streaming, Audit tab controls, upload ingress/quarantine details, and readable HTTP error handling while keeping zero `app.*` imports.
+
+**Detailed Implementation Summary**
+- `ui/dashboard.py`:
+  - Added login card (`role` + masked `passcode` -> `POST /session`), storing `{token, session_id, role}` in `auth_state`, attaching `Authorization: Bearer <token>` on all authenticated calls (`/chat`, `/events`, `/upload`, `/approvals`, `/approvals/{id}/decision`, `/tool-test`, `/audit/verify`, `/audit/tamper-demo`), and displaying signed-in identity without exposing the token.
+  - Removed post-login `role_dropdown` and `red_role` controls so `role` and `session_id` are never sent in `/chat` or `/tool-test` JSON payloads.
+  - Added `401` detection (`is_unauthorized_error`), `_auth_ui_updates()`, and `_keep_auth_ui()` (using `gr.skip()`) so expired/invalid tokens return to login cleanly and pause timers without flickering or resetting timers during polls.
+  - Updated live trace stream to `TRACE_HEADERS = ["stage", "tool", "rule", "owasp", "latency_ms", "verdict"]` with green/amber/red verdict chips, distinct `ASI01`/`ASI02`/`ASI03`/`ASI06` chips (`format_owasp_chip`), red `BLOCK` banner (`format_block_banner`), and `gr.Timer(value=4.0, active=False)` polling (plus `approval_timer` starting inactive until login).
+  - Added dedicated `Audit` tab with `filter_audit_events()` (`verdict`, `tool`, `stage`, `OWASP`, `session`), **Verify Chain** (`GET /audit/verify`, `format_verify_chain_result`), and **Try to tamper** (`POST /audit/tamper-demo`, `format_tamper_demo_result`).
+  - Updated upload panel to allow `.pdf`, `.txt`, `.md`, `.csv` and render ingress label, score, quarantine badge, `hidden_text_flags` chips, and HTML-escaped `quarantine_summary` (`doc_type`, `summary`, `key_fields`).
+  - Expanded `format_http_error()` with clear messages for `401`, `403`, `409`, `413`, `415`, `422`, and `502` plus backend-down/timeout handling.
+  - Preserved Security Overview helper compatibility with `tests/test_metrics.py` and strictly zero `app.*` imports.
+- `tests/test_dashboard.py`:
+  - Replaced v1 unauthenticated tests with 32 mocked-API tests covering error formatting, chip colors/escaping, `BLOCK` banner, live trace/audit formatting, multi-dimension filters, login/Bearer/no-role-in-body, `401` logout redirect, Verify Chain, Tamper Demo, upload quarantine panel, Gradio `gr.Timer` build check, and zero `app.*` imports.
+
+**Files Created/Modified/Deleted**
+- Modified: `ui/dashboard.py`, `tests/test_dashboard.py`
+- Created: None
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `2 files changed, 1390 insertions(+), 1429 deletions(-)`.
+- Modules/symbols affected: `ui/dashboard.py` (`login_session`, `format_owasp_chip`, `format_block_banner`, `filter_audit_events`, `verify_audit_chain`, `run_tamper_demo`, `format_verify_chain_result`, `format_tamper_demo_result`, `format_upload_result_html`, `build_dashboard`).
+- Technologies/dependencies involved: Gradio `6.34.0` (`gr.Timer`, `gr.skip`), HTTPX, pandas, Python stdlib (`html`, `json`, `mimetypes`), `pytest`. Zero new dependencies added.
+
+**Testing & Results**
+- `.\.venv\Scripts\python.exe -m pytest tests/test_dashboard.py tests/test_metrics.py -v` (Python `3.12.10`, Gradio `6.34.0`): **`38 passed in 10.70s`** (32 in `tests/test_dashboard.py`, 6 in `tests/test_metrics.py`).
+- **Important limitation:** All API integration tests used mocked HTTPX transports (`httpx.MockTransport`) / monkeypatched helpers — live end-to-end verification against the v2 FastAPI gateway endpoints (`/session`, `/audit/verify`, `/audit/tamper-demo`, authenticated `/chat`/`/events`/`/upload`/`/approvals`/`/tool-test`) has not been run yet.
+
+**Development Impact**
+- Completes Dashboard v2 Part 1 on `member4-ui`, ready for live integration once Members 1–3 merge the v2 gateway, quarantine, and hash-chained audit endpoints.
+
+**Pending Work / Next Steps**
+- Dashboard v2 Part 2 (Shield OFF isolated sandbox demo controls, Outbox view, latest metrics display, and live E2E testing against the v2 backend).
+- Complete Hugging Face Space deployment and full evaluation once backend/AI/DB modules land.

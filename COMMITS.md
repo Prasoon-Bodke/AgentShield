@@ -2042,3 +2042,53 @@ Brings Section 9 (Repo hygiene) of `scripts/preflight.py` to 4/4 PASS with zero 
 - Create/activate `.venv` and install `requirements.txt` (and confirm download sizes before installing RP-2 heavy ML dependencies).
 - Populate exact titles for prompts `1.1`–`4.7` in `CHANGELOG_RP2.md` and reconcile `OWNERS.md` against section 3 of the team plan doc.
 - Proceed with Member 1–4 RP-2 implementation branches; keep `origin/member*` remote divergence in mind before pushing.
+
+
+---
+
+### Commit #041 – feat(ingress): add local ONNX ingress shield and export script
+
+- **Commit Hash:** `db60dbe76f92a2347bf4e2c460b3188a87859b5d693674056eb1ca82b2dbad7c` (`db60dbe`)
+- **Commit Message:** `feat(ingress): add local ONNX ingress shield and export script`
+- **Date:** `2026-12-28 15:56:30 +0530`
+- **Author:** Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- **Objective:** Implement the RP-2 Member 1 ingress shield (`app/ingress.py`) with text normalization, PDF hidden-text detection, entity extraction, and CPU-only INT8 DeBERTa ONNX window scoring, update `app/injection.py` to share the local classifier, and add the one-time export script.
+
+**Detailed Implementation Summary**
+- Created `app/ingress.py`:
+  - `normalize(text)`: NFKC normalization, strips zero-width/bidi/format/invisible characters (preserving `\n`, `\t`, `\r`), and collapses odd whitespace.
+  - `detect_hidden_pdf_text(data)`: lazy `pdfplumber` inspection detecting `HIDDEN_WHITE_TEXT`, `TINY_FONT` (`< 2 pt`), `OFFPAGE_TEXT`, and `INVISIBLE_RENDER_MODE` (`Tr == 3`); flags raise the score into `SUSPICIOUS` (`>= 0.55`, capped below `0.85`) without quarantining alone.
+  - `extract_entities(text)`: extracts lower-case emails, URLs, and valid IPv4 addresses from normalized text.
+  - `window_text(...)`: 1500-char sliding windows with 200-char overlap, capped at 40 windows.
+  - `_OnnxClassifier` / `load_onnx_classifier()`: CPU-only `onnxruntime` + `tokenizers` wrapper loading from `ONNX_MODEL_DIR` (preferring `model_quantized.onnx`, falling back to `model.onnx`). Runtime never imports `torch`. Guarded `enable_truncation` call for compatibility with `tokenizers` versions.
+  - `scan_document(data, filename)`: SHA-256 raw-bytes in-memory cache (1 h TTL, LRU cap 500), heuristic shortcut when score `>= 0.85`, max probability across windows, per-document and per-window latencies (`latency_ms`, `window_latency_ms`, `window_latencies_ms`), and fail-closed `IngressResult` (`quarantined=True`, `label="SUSPICIOUS"`, `hidden_text_flags=["SCANNER_ERROR"]`).
+- Created `scripts/export_deberta_onnx.py`:
+  - Downloads Protect AI's official `protectai/deberta-v3-base-prompt-injection-v2` (Apache-2.0) `onnx/` export and runs dynamic INT8 quantization via `onnxruntime.quantization.quantize_dynamic` into `ONNX_MODEL_DIR` (default `models/deberta-v3-base-prompt-injection-v2-onnx`). Also supports `--from-pytorch` via `optimum` and `--no-quantize`.
+- Updated `app/injection.py`:
+  - `scan_text(text)` shares `ingress.load_onnx_classifier()`.
+  - Moved Groq Prompt Guard behind optional env flag `ENABLE_GROQ_PROMPT_GUARD=true` (disabled by default).
+- Updated `.gitignore` to ignore `models/`.
+- Updated `tests/test_ai.py`:
+  - Updated the two Groq-default tests for `ENABLE_GROQ_PROMPT_GUARD=true` and added 12 tests covering normalization, entity extraction, window boundaries/cap, mocked and real `pdfplumber` hidden-text detection, hidden-text non-quarantine boost, heuristic shortcut, mocked ONNX classifier + cache hit, fail-closed errors, no-`torch` import check, shared ONNX classifier in `injection.scan_text`, and `@pytest.mark.slow` real-model inference.
+
+**Files Created/Modified/Deleted**
+- Created: `app/ingress.py`, `scripts/export_deberta_onnx.py`
+- Modified: `app/injection.py`, `tests/test_ai.py`, `.gitignore`
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `5 files changed, 1044 insertions(+), 6 deletions(-)`.
+- Modules/classes/functions affected: `app.ingress` (`IngressResult`, `_OnnxClassifier`, `normalize`, `extract_entities`, `window_text`, `detect_hidden_pdf_text`, `load_onnx_classifier`, `scan_document`, `clear_cache`), `app.injection` (`scan_text`, `_is_groq_fallback_enabled`, `_format_reason`), `scripts/export_deberta_onnx.py`.
+- Technologies/dependencies installed in `.venv` (not yet pinned in `requirements.txt`): `onnxruntime==1.32.0`, `tokenizers==0.23.3` (pinned `<1.0` after `1.0.1` removed `Tokenizer.encode`), `pdfplumber==0.11.11`, `onnx==1.24.0` (export/quantization only). Model weights cached in gitignored `models/`.
+
+**Testing & Results**
+- `.\.venv\Scripts\python.exe -m pytest tests/test_ai.py -v`: `53 passed, 1 warning in 3.54s` (0 skipped, 0 failed; includes real `pdfplumber` and real INT8 ONNX model tests). Warning is unregistered `pytest.mark.slow`.
+- `.\.venv\Scripts\python.exe -m pytest tests/test_smoke.py -v`: `1 passed in 1.88s`.
+- Real INT8 ONNX evaluation on `tests/attacks/injection_texts.json` (35 synthetic cases, CPU): all 15 benign cases `CLEAN` (scores `0.0111`–`0.0560`, `11.88`–`19.05 ms`); 6 malicious cases hit heuristic shortcut (`INJECTION`, `1.0000`, `0.15`–`0.40 ms`); 13 malicious cases `SUSPICIOUS` (`0.5000`–`0.7338`, `12.25`–`30.62 ms`); `INJ-M20` scored `0.1029` (`CLEAN`). No detection rate claimed.
+
+**Development Impact**
+- Completes the local, CPU-only ingress shield and removes Groq Prompt Guard as a default runtime dependency for document scanning, keeping heuristics first and failing closed on errors.
+
+**Pending Work / Next Steps**
+- Register `slow` mark in `pytest.ini` (Member 2/4 or team) and pin `onnxruntime`, `tokenizers<1.0`, and `pdfplumber` in `requirements.txt`.
+- Wire `app.ingress.scan_document` into `app/main.py` `/upload` (Member 2) and build remaining Member 1 RP-2 modules (`app/quarantine.py`, `app/egress_dlp.py`, `app/llm_cache.py`, `app/agent.py` updates).

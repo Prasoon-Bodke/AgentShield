@@ -12,14 +12,20 @@ from uuid import UUID
 
 try:
     import psycopg
+    from psycopg import sql as pg_sql
     from psycopg.rows import dict_row
 except ImportError:  # pragma: no cover - allows import when driver is absent
     psycopg = None  # type: ignore[assignment]
+    pg_sql = None  # type: ignore[assignment]
     dict_row = None  # type: ignore[assignment]
 
 STATEMENT_TIMEOUT_MS = 5000
 CONNECT_TIMEOUT_SECONDS = 5
 DEFAULT_MAX_ROWS = 50
+MAX_OUTBOX_LIMIT = 500
+UPDATE_ALLOWED_TABLES: frozenset[str] = frozenset({"support_tickets"})
+UPDATE_ALLOWED_FIELDS: frozenset[str] = frozenset({"status", "note"})
+ALLOWED_TICKET_STATUSES: frozenset[str] = frozenset({"open", "pending", "closed"})
 _SELECT_PREFIX_RE = re.compile(r"^SELECT\b", re.IGNORECASE)
 
 
@@ -33,6 +39,10 @@ def _get_database_url(role: str = "analyst") -> str:
         env_var = "DATABASE_URL"
     elif role == "admin":
         env_var = "AGENT_ADMIN_DATABASE_URL"
+    elif role == "rw":
+        env_var = "AGENT_RW_DATABASE_URL"
+    elif role == "outbox_reader":
+        env_var = "ADMIN_DATABASE_URL"
     else:
         raise DatabaseError(f"Unsupported database role: {role!r}.")
 
@@ -251,3 +261,168 @@ def run_readonly_query(
         raise _map_psycopg_error(exc) from None
 
     return [_normalize_row(dict(row)) for row in raw_rows]
+
+
+def _require_clean_str(value: Any, field_name: str, *, allow_empty: bool = False) -> str:
+    """Validate a string parameter contains no null bytes and is non-blank unless allowed."""
+    if not isinstance(value, str):
+        raise DatabaseError(f"{field_name} must be a string.")
+    if "\x00" in value:
+        raise DatabaseError(f"{field_name} contains invalid null bytes.")
+    if not allow_empty and not value.strip():
+        raise DatabaseError(f"{field_name} must not be empty.")
+    return value
+
+
+def save_outbox(to: str, subject: str, body: str, session_id: str) -> int:
+    """Insert a simulated email row into outbox using AGENT_RW_DATABASE_URL."""
+    clean_to = _require_clean_str(to, "to").strip()
+    clean_subject = _require_clean_str(subject, "subject", allow_empty=True)
+    clean_body = _require_clean_str(body, "body", allow_empty=True)
+    clean_session = _require_clean_str(session_id, "session_id").strip()
+
+    database_url = _get_database_url("rw")
+    if psycopg is None:
+        raise DatabaseError("PostgreSQL driver (psycopg) is not installed.")
+
+    try:
+        with psycopg.connect(
+            database_url,
+            connect_timeout=CONNECT_TIMEOUT_SECONDS,
+            autocommit=False,
+            prepare_threshold=None,
+            options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
+        ) as conn:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT set_config('statement_timeout', %s, true)",
+                        (str(STATEMENT_TIMEOUT_MS),),
+                    )
+                    cur.execute(
+                        "INSERT INTO outbox (session_id, to_addr, subject, body, simulated) "
+                        "VALUES (%s, %s, %s, %s, TRUE)",
+                        (clean_session, clean_to, clean_subject, clean_body),
+                    )
+                    cur.execute("SELECT currval(pg_get_serial_sequence('public.outbox', 'id'))")
+                    id_row = cur.fetchone()
+                conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
+    except DatabaseError:
+        raise
+    except Exception as exc:
+        raise _map_psycopg_error(exc) from None
+
+    if id_row is None or id_row[0] is None:
+        raise DatabaseError("Outbox insert did not return an ID.")
+    return int(id_row[0])
+
+
+def list_outbox(limit: int = DEFAULT_MAX_ROWS) -> list[dict[str, Any]]:
+    """Return newest-first simulated outbox rows using ADMIN_DATABASE_URL (no fallback)."""
+    validated_limit = _validate_max_rows(limit)
+    if validated_limit == 0:
+        return []
+    bounded_limit = min(validated_limit, MAX_OUTBOX_LIMIT)
+
+    database_url = _get_database_url("outbox_reader")
+    if psycopg is None:
+        raise DatabaseError("PostgreSQL driver (psycopg) is not installed.")
+
+    connect_options = (
+        f"-c statement_timeout={STATEMENT_TIMEOUT_MS} "
+        "-c default_transaction_read_only=on"
+    )
+    try:
+        with psycopg.connect(
+            database_url,
+            connect_timeout=CONNECT_TIMEOUT_SECONDS,
+            autocommit=False,
+            prepare_threshold=None,
+            row_factory=dict_row,
+            options=connect_options,
+        ) as conn:
+            try:
+                conn.read_only = True
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT set_config('statement_timeout', %s, true)",
+                        (str(STATEMENT_TIMEOUT_MS),),
+                    )
+                    cur.execute(
+                        "SELECT id, created_at, session_id, to_addr, subject, body, simulated "
+                        "FROM outbox ORDER BY created_at DESC, id DESC LIMIT %s",
+                        (bounded_limit,),
+                    )
+                    rows = cur.fetchall()
+            finally:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+    except DatabaseError:
+        raise
+    except Exception as exc:
+        raise _map_psycopg_error(exc) from None
+
+    return [_normalize_row(dict(row)) for row in rows]
+
+
+def run_update(table: str, record_id: int, field: str, value: str) -> bool:
+    """Update an allowlisted field on an allowlisted table via AGENT_RW_DATABASE_URL.
+
+    Uses psycopg.sql.Identifier for table and column names and bound parameters for values.
+    """
+    if not isinstance(table, str) or table not in UPDATE_ALLOWED_TABLES:
+        raise DatabaseError(f"Table is not allowlisted for updates: {table!r}.")
+    if not isinstance(field, str) or field not in UPDATE_ALLOWED_FIELDS:
+        raise DatabaseError(f"Field is not allowlisted for updates: {field!r}.")
+    if isinstance(record_id, bool) or not isinstance(record_id, int) or record_id <= 0:
+        raise DatabaseError("record_id must be a positive integer.")
+    clean_value = _require_clean_str(value, "value").strip()
+    if field == "status" and clean_value not in ALLOWED_TICKET_STATUSES:
+        raise DatabaseError(f"Invalid support_tickets status: {clean_value!r}.")
+
+    database_url = _get_database_url("rw")
+    if psycopg is None or pg_sql is None:
+        raise DatabaseError("PostgreSQL driver (psycopg) is not installed.")
+
+    stmt = pg_sql.SQL("UPDATE {} SET {} = %s WHERE id = %s").format(
+        pg_sql.Identifier(table),
+        pg_sql.Identifier(field),
+    )
+
+    try:
+        with psycopg.connect(
+            database_url,
+            connect_timeout=CONNECT_TIMEOUT_SECONDS,
+            autocommit=False,
+            prepare_threshold=None,
+            options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
+        ) as conn:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT set_config('statement_timeout', %s, true)",
+                        (str(STATEMENT_TIMEOUT_MS),),
+                    )
+                    cur.execute(stmt, (clean_value, record_id))
+                    updated = cur.rowcount == 1
+                conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
+    except DatabaseError:
+        raise
+    except Exception as exc:
+        raise _map_psycopg_error(exc) from None
+
+    return bool(updated)

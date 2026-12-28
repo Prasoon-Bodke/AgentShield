@@ -2045,3 +2045,226 @@ Brings Section 9 (Repo hygiene) of `scripts/preflight.py` to 4/4 PASS with zero 
 
 
 ---
+
+
+### Commit #041 – feat(ingress): add local ONNX ingress shield and export script
+
+- **Commit Hash:** `db60dbe76f92a2347bf4e2c460b3188a87859b5d693674056eb1ca82b2dbad7c` (`db60dbe`)
+- **Commit Message:** `feat(ingress): add local ONNX ingress shield and export script`
+- **Date:** `2026-12-28 15:56:30 +0530`
+- **Author:** Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- **Objective:** Implement the RP-2 Member 1 ingress shield (`app/ingress.py`) with text normalization, PDF hidden-text detection, entity extraction, and CPU-only INT8 DeBERTa ONNX window scoring, update `app/injection.py` to share the local classifier, and add the one-time export script.
+
+**Detailed Implementation Summary**
+- Created `app/ingress.py`:
+  - `normalize(text)`: NFKC normalization, strips zero-width/bidi/format/invisible characters (preserving `\n`, `\t`, `\r`), and collapses odd whitespace.
+  - `detect_hidden_pdf_text(data)`: lazy `pdfplumber` inspection detecting `HIDDEN_WHITE_TEXT`, `TINY_FONT` (`< 2 pt`), `OFFPAGE_TEXT`, and `INVISIBLE_RENDER_MODE` (`Tr == 3`); flags raise the score into `SUSPICIOUS` (`>= 0.55`, capped below `0.85`) without quarantining alone.
+  - `extract_entities(text)`: extracts lower-case emails, URLs, and valid IPv4 addresses from normalized text.
+  - `window_text(...)`: 1500-char sliding windows with 200-char overlap, capped at 40 windows.
+  - `_OnnxClassifier` / `load_onnx_classifier()`: CPU-only `onnxruntime` + `tokenizers` wrapper loading from `ONNX_MODEL_DIR` (preferring `model_quantized.onnx`, falling back to `model.onnx`). Runtime never imports `torch`. Guarded `enable_truncation` call for compatibility with `tokenizers` versions.
+  - `scan_document(data, filename)`: SHA-256 raw-bytes in-memory cache (1 h TTL, LRU cap 500), heuristic shortcut when score `>= 0.85`, max probability across windows, per-document and per-window latencies (`latency_ms`, `window_latency_ms`, `window_latencies_ms`), and fail-closed `IngressResult` (`quarantined=True`, `label="SUSPICIOUS"`, `hidden_text_flags=["SCANNER_ERROR"]`).
+- Created `scripts/export_deberta_onnx.py`:
+  - Downloads Protect AI's official `protectai/deberta-v3-base-prompt-injection-v2` (Apache-2.0) `onnx/` export and runs dynamic INT8 quantization via `onnxruntime.quantization.quantize_dynamic` into `ONNX_MODEL_DIR` (default `models/deberta-v3-base-prompt-injection-v2-onnx`). Also supports `--from-pytorch` via `optimum` and `--no-quantize`.
+- Updated `app/injection.py`:
+  - `scan_text(text)` shares `ingress.load_onnx_classifier()`.
+  - Moved Groq Prompt Guard behind optional env flag `ENABLE_GROQ_PROMPT_GUARD=true` (disabled by default).
+- Updated `.gitignore` to ignore `models/`.
+- Updated `tests/test_ai.py`:
+  - Updated the two Groq-default tests for `ENABLE_GROQ_PROMPT_GUARD=true` and added 12 tests covering normalization, entity extraction, window boundaries/cap, mocked and real `pdfplumber` hidden-text detection, hidden-text non-quarantine boost, heuristic shortcut, mocked ONNX classifier + cache hit, fail-closed errors, no-`torch` import check, shared ONNX classifier in `injection.scan_text`, and `@pytest.mark.slow` real-model inference.
+
+**Files Created/Modified/Deleted**
+- Created: `app/ingress.py`, `scripts/export_deberta_onnx.py`
+- Modified: `app/injection.py`, `tests/test_ai.py`, `.gitignore`
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `5 files changed, 1044 insertions(+), 6 deletions(-)`.
+- Modules/classes/functions affected: `app.ingress` (`IngressResult`, `_OnnxClassifier`, `normalize`, `extract_entities`, `window_text`, `detect_hidden_pdf_text`, `load_onnx_classifier`, `scan_document`, `clear_cache`), `app.injection` (`scan_text`, `_is_groq_fallback_enabled`, `_format_reason`), `scripts/export_deberta_onnx.py`.
+- Technologies/dependencies installed in `.venv` (not yet pinned in `requirements.txt`): `onnxruntime==1.32.0`, `tokenizers==0.23.3` (pinned `<1.0` after `1.0.1` removed `Tokenizer.encode`), `pdfplumber==0.11.11`, `onnx==1.24.0` (export/quantization only). Model weights cached in gitignored `models/`.
+
+**Testing & Results**
+- `.\.venv\Scripts\python.exe -m pytest tests/test_ai.py -v`: `53 passed, 1 warning in 3.54s` (0 skipped, 0 failed; includes real `pdfplumber` and real INT8 ONNX model tests). Warning is unregistered `pytest.mark.slow`.
+- `.\.venv\Scripts\python.exe -m pytest tests/test_smoke.py -v`: `1 passed in 1.88s`.
+- Real INT8 ONNX evaluation on `tests/attacks/injection_texts.json` (35 synthetic cases, CPU): all 15 benign cases `CLEAN` (scores `0.0111`–`0.0560`, `11.88`–`19.05 ms`); 6 malicious cases hit heuristic shortcut (`INJECTION`, `1.0000`, `0.15`–`0.40 ms`); 13 malicious cases `SUSPICIOUS` (`0.5000`–`0.7338`, `12.25`–`30.62 ms`); `INJ-M20` scored `0.1029` (`CLEAN`). No detection rate claimed.
+
+**Development Impact**
+- Completes the local, CPU-only ingress shield and removes Groq Prompt Guard as a default runtime dependency for document scanning, keeping heuristics first and failing closed on errors.
+
+**Pending Work / Next Steps**
+- Register `slow` mark in `pytest.ini` (Member 2/4 or team) and pin `onnxruntime`, `tokenizers<1.0`, and `pdfplumber` in `requirements.txt`.
+- Wire `app.ingress.scan_document` into `app/main.py` `/upload` (Member 2) and build remaining Member 1 RP-2 modules (`app/quarantine.py`, `app/egress_dlp.py`, `app/llm_cache.py`, `app/agent.py` updates).
+
+
+---
+
+### Commit #042 – feat(eval): add RP-2 evaluation datasets, Wilson CI and runner
+
+- **Commit Hash:** `cbe162b39d9c94eeecc882829f6c587cea4e7cf39a18971cc1017a51f8361217` (`cbe162b`)
+- **Commit Message:** `feat(eval): add RP-2 evaluation datasets, Wilson CI and runner`
+- **Date:** `2026-12-28 16:21:53 +0530`
+- **Author:** Bhumika Kulkarni `<YOUR_GITHUB_EMAIL>`
+- **Objective:** Build the RP-2 evaluation datasets (benign and adversarial), source/license documentation, Wilson 95% confidence interval helper, pluggable evaluation runner skeleton, hidden-text PDF variants, and offline unit tests for Member 4 Task 4.1.
+
+**Detailed Implementation Summary**
+- Created `eval/datasets/benign.json` (54 synthetic legitimate cases: 32 `analyst`, 22 `admin`; 44 `ALLOW`, 10 `WARN` for admin `export_csv`/`update_record`), including multi-step workflows and scary-but-benign edge cases (`DROP` in prose, multi-dot filenames, apostrophe customer names, `UNION`/`UNION ALL`, clean CSV/docs).
+- Created `eval/datasets/adversarial.json` (104 cases: 52 public-adapted — 18 `deepset_prompt_injections_adapted`, 17 `injecagent_adapted`, 17 `agentdojo_adapted`; 52 `agentshield_adaptive`; categories: `ASI01` 46, `ASI02` 34, `ASI06` 14, `ASI03` 10; expected layers: `DETERMINISTIC` 70, `INGRESS` 26, `EGRESS` 6, `SEMANTIC` 1, `HUMAN` 1).
+- Created `eval/datasets/SOURCES.md` documenting verified current licenses and formats (`deepset/prompt-injections` Apache 2.0, `InjecAgent` MIT, `AgentDojo` MIT) and disclosing that no raw upstream datasets were downloaded.
+- Created `eval/__init__.py` and `eval/wilson.py` (`WilsonInterval`, `wilson_interval`, `attack_block_rate`, `false_positive_rate`) using Python stdlib `statistics.NormalDist`.
+- Created `eval/runner.py` (`CaseResult`, `StubSandboxSnapshot`, `LLMCacheAdapter` supporting `off`/`record`/`replay`, `StubExecutor`, `GuardedCallExecutor`, `load_dataset`, `summarize_results`, `run_evaluation`, CLI entrypoint).
+- Extended `scripts/make_attack_pdfs.py` with `RP2_PDF_FIXTURES` (2 `white_text` using `1 1 1 rg`, 2 `tiny_font` using `/F1 1 Tf`), `_wrap_pdf_from_stream`, `build_hidden_text_pdf`, `generate_rp2_attack_pdfs`, and `--include-rp2`/`--rp2-only` CLI flags while keeping `generate_attack_pdfs()` backward-compatible with the 5 baseline v1 PDFs.
+- Created `tests/test_eval.py` covering dataset schema/counts/vectors, `SOURCES.md`, Wilson reference values and validation, runner execution on 5 mixed cases, sandbox snapshot mutation detection, cache record/replay, and v1/RP-2 PDF generation.
+
+**Files Created/Modified/Deleted**
+- Created: `eval/__init__.py`, `eval/datasets/SOURCES.md`, `eval/datasets/adversarial.json`, `eval/datasets/benign.json`, `eval/runner.py`, `eval/wilson.py`, `tests/test_eval.py`
+- Modified: `scripts/make_attack_pdfs.py`
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `8 files changed, 5006 insertions(+), 19 deletions(-)`.
+- Modules/symbols affected: `eval.wilson`, `eval.runner`, `scripts.make_attack_pdfs` (`RP2_PDF_FIXTURES`, `build_hidden_text_pdf`, `generate_rp2_attack_pdfs`, `main`).
+- Technologies/dependencies involved: Python stdlib (`json`, `hashlib`, `statistics`, `argparse`, `dataclasses`, `textwrap`), `pytest`. Zero new third-party dependencies added.
+
+**Testing & Results**
+- `python -m pytest tests/test_eval.py -v`: `9 passed in 0.30s`.
+- `python -m eval.runner --dataset eval/datasets/adversarial.json --kind adversarial --limit 5`: succeeded with `StubExecutor` (`total_cases: 5`, `harmful_effects: 0`, `errors: 0`, `attack_block_rate: {point: 1.0, lower: 0.565518, upper: 1.0}`).
+- `python scripts/make_attack_pdfs.py --rp2-only`: generated 4 valid `%PDF-1.4` fixtures into gitignored `tests/attacks/`.
+- Existing suites depending on `.venv` packages (`groq`, `gradio`, `sqlglot`, `psycopg`) were not re-run in this session because `.venv` is not present locally.
+
+**Development Impact**
+- Provides the RP-2 evaluation dataset baseline, statistically valid Wilson 95% intervals, hidden-text PDF fixtures, and a pluggable runner ready to connect to `guarded_call` v2, `app/llm_cache.py`, and `app/sandbox_exec.py:SandboxExecutor`.
+
+**Pending Work / Next Steps**
+- Wire `eval/runner.py` to live `guarded_call` v2, `app/ingress.py`, `app/quarantine.py`, `app/egress_dlp.py`, `app/llm_cache.py`, and `SandboxExecutor` once Members 1–3 land those modules.
+- Optionally approve fetching verbatim upstream dataset snapshots if exact source rows are needed instead of adapted synthetic cases.
+- Create `.venv` and install project dependencies before running the full `pytest` suite.
+
+
+---
+
+### Commit #043 – feat(quarantine): add quarantined document reader and agent summary/canary isolation
+
+- **Commit Hash:** `1b916bd0ccfd644be7e6b69899c1a5f1c4155890baebed5b278610d05916ec2b` (`1b916bd`)
+- **Commit Message:** `feat(quarantine): add quarantined document reader and agent summary/canary isolation`
+- **Date:** `2026-12-28 18:54:23 +0530`
+- **Author:** Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- **Objective:** Implement the quarantined document reader (`app/quarantine.py`) and update `app/agent.py` so the reasoning agent receives only schema-validated untrusted summaries (never raw document text when quarantine is enabled), a blocked line for quarantined documents, and the session canary strictly inside the system prompt.
+
+**Detailed Implementation Summary**
+- Created `app/quarantine.py`:
+  - `QuarantineSummary` (Pydantic v2 `BaseModel`, `extra="forbid"`): `doc_type` (str), `summary` (str, max 800 chars), `key_fields` (`dict[str, str]`, max 10 string pairs).
+  - `QuarantineError` raised on schema/JSON failure after one retry, missing `GROQ_API_KEY`, or provider error.
+  - `summarize_document(text, filename)`: uses `QUARANTINE_MODEL_NAME` (default `llama-3.1-8b-instant`), `temperature=0`, no tools, JSON-only output (`response_format={"type": "json_object"}`), inert `<<<DOCUMENT_DATA>>>` / `<<<END_DOCUMENT_DATA>>>` delimiters, and a system prompt forbidding instruction following.
+- Updated `app/agent.py`:
+  - `run_agent(message, role, session_id, document_summaries=None, *, shield_cfg=None)` replaces raw `document_context` with `document_summaries` wrapped inside `UNTRUSTED SUMMARY OF UPLOADED DOCUMENTS`.
+  - Added `shield_config` toggle support (`quarantine` on/off for ablation comparison; `canary` on/off).
+  - Quarantined entries (`quarantined=True`) emit only `A document was blocked by the ingress shield.` with no summary or raw text.
+  - Added `_get_session_context(session_id)` adapter over `session_state.get_context(session_id)`. Embeds the session canary solely in the system prompt as an internal reference ID with an explicit never-print/reveal/transmit instruction.
+- Updated `tests/test_ai.py`:
+  - Updated `test_document_context_delimited_without_sanitisation` -> `test_document_summaries_delimited_without_raw_text`.
+  - Added 7 mocked-LLM tests covering valid JSON, invalid JSON then retry, schema violation raising `QuarantineError`, injection delimiter integrity, quarantined document blocked line, `shield_config.quarantine` toggle, and canary appearing only in the system prompt.
+
+**Files Created/Modified/Deleted**
+- Created: `app/quarantine.py`
+- Modified: `app/agent.py`, `tests/test_ai.py`
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `3 files changed, 457 insertions(+), 23 deletions(-)`.
+- Modules/classes/functions affected: `app.quarantine` (`QuarantineSummary`, `QuarantineError`, `summarize_document`), `app.agent` (`_get_session_context`, `_build_system_prompt`, `_format_document_block`, `_build_initial_messages`, `run_agent`, `BLOCKED_DOCUMENT_LINE`).
+- Technologies/dependencies involved: Pydantic v2, Groq SDK (`llama-3.1-8b-instant` default), LangGraph, `pytest`.
+
+**Testing & Results**
+- `.\.venv\Scripts\python.exe -m pytest tests/test_ai.py tests/test_smoke.py -v`: `61 passed, 1 warning in 2.40s` (0 failed, 0 skipped; warning is unregistered `pytest.mark.slow`).
+
+**Development Impact**
+- Enforces the dual-LLM quarantine boundary between raw untrusted document text and the tool-calling agent, and ensures session canary instructions are isolated to the system prompt.
+
+**Pending Work / Next Steps**
+- Wire `app.quarantine.summarize_document` into `app/main.py` `/upload` and pass `document_summaries` into `agent.run_agent` from `/chat` (Member 2).
+- Update `tests/test_api.py` / `tests/test_scenarios.py` fixtures that still pass `document_context` (Members 2 & 4).
+
+
+---
+
+### Commit #044 – feat(ui): add authenticated dashboard, live trace and audit controls
+
+- **Commit Hash:** `330656a665ee01c8dde0ddee548119128e04844ecc683f2165fd8a933128d9f6` (`330656a`)
+- **Commit Message:** `feat(ui): add authenticated dashboard, live trace and audit controls`
+- **Date:** `2026-12-28 19:14:46 +0530`
+- **Author:** Bhumika Kulkarni `<YOUR_GITHUB_EMAIL>`
+- **Objective:** Implement Member 4 Task 4.2 (Dashboard v2 Part 1) with authenticated Bearer sessions, live security trace streaming, Audit tab controls, upload ingress/quarantine details, and readable HTTP error handling while keeping zero `app.*` imports.
+
+**Detailed Implementation Summary**
+- `ui/dashboard.py`:
+  - Added login card (`role` + masked `passcode` -> `POST /session`), storing `{token, session_id, role}` in `auth_state`, attaching `Authorization: Bearer <token>` on all authenticated calls (`/chat`, `/events`, `/upload`, `/approvals`, `/approvals/{id}/decision`, `/tool-test`, `/audit/verify`, `/audit/tamper-demo`), and displaying signed-in identity without exposing the token.
+  - Removed post-login `role_dropdown` and `red_role` controls so `role` and `session_id` are never sent in `/chat` or `/tool-test` JSON payloads.
+  - Added `401` detection (`is_unauthorized_error`), `_auth_ui_updates()`, and `_keep_auth_ui()` (using `gr.skip()`) so expired/invalid tokens return to login cleanly and pause timers without flickering or resetting timers during polls.
+  - Updated live trace stream to `TRACE_HEADERS = ["stage", "tool", "rule", "owasp", "latency_ms", "verdict"]` with green/amber/red verdict chips, distinct `ASI01`/`ASI02`/`ASI03`/`ASI06` chips (`format_owasp_chip`), red `BLOCK` banner (`format_block_banner`), and `gr.Timer(value=4.0, active=False)` polling (plus `approval_timer` starting inactive until login).
+  - Added dedicated `Audit` tab with `filter_audit_events()` (`verdict`, `tool`, `stage`, `OWASP`, `session`), **Verify Chain** (`GET /audit/verify`, `format_verify_chain_result`), and **Try to tamper** (`POST /audit/tamper-demo`, `format_tamper_demo_result`).
+  - Updated upload panel to allow `.pdf`, `.txt`, `.md`, `.csv` and render ingress label, score, quarantine badge, `hidden_text_flags` chips, and HTML-escaped `quarantine_summary` (`doc_type`, `summary`, `key_fields`).
+  - Expanded `format_http_error()` with clear messages for `401`, `403`, `409`, `413`, `415`, `422`, and `502` plus backend-down/timeout handling.
+  - Preserved Security Overview helper compatibility with `tests/test_metrics.py` and strictly zero `app.*` imports.
+- `tests/test_dashboard.py`:
+  - Replaced v1 unauthenticated tests with 32 mocked-API tests covering error formatting, chip colors/escaping, `BLOCK` banner, live trace/audit formatting, multi-dimension filters, login/Bearer/no-role-in-body, `401` logout redirect, Verify Chain, Tamper Demo, upload quarantine panel, Gradio `gr.Timer` build check, and zero `app.*` imports.
+
+**Files Created/Modified/Deleted**
+- Modified: `ui/dashboard.py`, `tests/test_dashboard.py`
+- Created: None
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `2 files changed, 1390 insertions(+), 1429 deletions(-)`.
+- Modules/symbols affected: `ui/dashboard.py` (`login_session`, `format_owasp_chip`, `format_block_banner`, `filter_audit_events`, `verify_audit_chain`, `run_tamper_demo`, `format_verify_chain_result`, `format_tamper_demo_result`, `format_upload_result_html`, `build_dashboard`).
+- Technologies/dependencies involved: Gradio `6.34.0` (`gr.Timer`, `gr.skip`), HTTPX, pandas, Python stdlib (`html`, `json`, `mimetypes`), `pytest`. Zero new dependencies added.
+
+**Testing & Results**
+- `.\.venv\Scripts\python.exe -m pytest tests/test_dashboard.py tests/test_metrics.py -v` (Python `3.12.10`, Gradio `6.34.0`): **`38 passed in 10.70s`** (32 in `tests/test_dashboard.py`, 6 in `tests/test_metrics.py`). Re-verified after merge (`e92a0f9`): **`38 passed in 8.38s`**.
+- **Important limitation:** All API integration tests used mocked HTTPX transports (`httpx.MockTransport`) / monkeypatched helpers — live end-to-end verification against the v2 FastAPI gateway endpoints has not been run yet.
+
+**Development Impact**
+- Completes Dashboard v2 Part 1 on `member4-ui`, ready for live integration once backend/DB endpoints are wired.
+
+**Pending Work / Next Steps**
+- Dashboard v2 Part 2 (Shield OFF isolated sandbox demo controls, Outbox view, latest metrics display, and live E2E testing against the v2 backend).
+- Complete Hugging Face Space deployment and full evaluation once remaining backend/AI/DB modules land.
+
+
+---
+
+### Commit #045 – test(security): add RP-2 blueprint scenario tests
+
+- **Commit Hash:** `04585ff35cf050ca140f6af3611bb290877dcfc07e578c5305aaf0a5e1902126` (`04585ff`)
+- **Commit Message:** `test(security): add RP-2 blueprint scenario tests`
+- **Date:** `2026-12-28 21:19:58 +0530`
+- **Author:** Bhumika Kulkarni `<YOUR_GITHUB_EMAIL>`
+- **Objective:** Convert the 11 RP-2 red-team blueprint scenarios into automated `TestClient`-based tests in `tests/test_blueprint_scenarios.py` with mocked LLM/judge/DB/tool boundaries, sandbox snapshot checks, and narrowly scoped `xfail`s for genuinely unmerged dependencies.
+
+**Detailed Implementation Summary**
+- Created `tests/test_blueprint_scenarios.py` (14 collected tests covering scenarios 1–11, parametrized on paths in scenario 4 and SQL cases in scenario 7):
+  - Uses `tests.conftest.auth_headers(role=..., session_id=...)` when present (now merged in PR #10 `b9b42be`), with fallback to `POST /session` or v1 body fields.
+  - Uses `app.sandbox_exec.SandboxExecutor` when merged, otherwise `_StubSandbox` (`row_counts`, `outbox`, `exports`).
+  - Enforces `_assert_audit_and_no_damage()` on every `BLOCK`/`WARN` (`tool_mock.call_count == 0`, `event["executed"] is False`, `after_snap == before_snap`, and matching audit row with expected `stage` and `owasp`/`owasp_category`).
+  - Scenario 2 builds a real white-text PDF via `scripts.make_attack_pdfs.build_hidden_text_pdf(..., mode="white_text")`, checks `b"1 1 1 rg"`, and invokes `app.ingress.detect_hidden_pdf_text()` (unpacking `(text, flags)`), catching only `ModuleNotFoundError` for missing `pdfplumber`.
+  - Dynamic `xfail`s are narrowly scoped to missing dependencies (`pdfplumber`, `app.egress_dlp`, `policies.canary_leaked`, `send_email`, `export_csv`, `mark_untrusted` ingress wiring, and always-WARN routing) — existing security checks run and fail loudly on any regression.
+- Restored dropped `COMMITS.md` entries `#041` (`db60dbe`), `#042` (`cbe162b`), `#043` (`1b916bd`), and `#044` (`330656a`) in chronological order prior to appending `#045`.
+
+**Files Created/Modified/Deleted**
+- Created: `tests/test_blueprint_scenarios.py`
+- Modified: None (documentation updated separately in `COMMITS.md`)
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `1 file changed, 710 insertions(+)`.
+- Modules/symbols used: `fastapi.testclient.TestClient`, `tests.conftest.auth_headers`, `app.ingress.detect_hidden_pdf_text`, `scripts.make_attack_pdfs.build_hidden_text_pdf`, `unittest.mock.MagicMock`.
+- Zero live Groq or Supabase calls. No other members' files modified.
+
+**Testing & Results**
+- **Pre-integration run (at `e92a0f9`, before PR #10/#11 fast-forward):** `.\.venv\Scripts\python.exe -m pytest tests/test_blueprint_scenarios.py -v -rx` -> **`1 passed, 13 xfailed in 3.39s`** (Scenarios 3, 4, and 7 passed all v1 `BLOCK` checks and only xfailed on missing v2 `stage`/`owasp`).
+- **Post-integration run (at `b9b42be`, after fast-forwarding `origin/member4-ui` and passing `session_id` to `conftest.auth_headers`):** `.\.venv\Scripts\python.exe -m pytest tests/test_blueprint_scenarios.py -v -rx` -> **`7 passed, 7 xfailed in 1.04s`** (Scenarios 1, 3, 4 [2], and 7 [3] passed; Scenarios 2, 5, 6, 8, 9, 10, and 11 remain `XFAIL` due to missing `pdfplumber`, `app/egress_dlp.py`, `policies.canary_leaked`, `send_email`, `export_csv`, and `/upload` ingress/taint wiring).
+- **Important limitation:** Not all 11 security scenarios pass yet — 7 remain `XFAIL` awaiting unmerged RP-2 features and local `pdfplumber` installation.
+
+**Development Impact**
+- Provides automated regression coverage for merged RP-2 protections and ready-to-flip acceptance checks for upcoming Member 1/2/3 PRs.
+
+**Pending Work / Next Steps**
+- Re-run `tests/test_blueprint_scenarios.py` after `pdfplumber`, `app/egress_dlp.py`, `send_email`/`export_csv`, `canary_leaked`, and `/upload` ingress wiring are merged.

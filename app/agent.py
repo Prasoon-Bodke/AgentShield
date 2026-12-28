@@ -23,11 +23,14 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from app import middleware, session_state, shield_config
+from app import llm_cache, middleware, session_state, shield_config
 
 logger = logging.getLogger(__name__)
 
 BLOCKED_DOCUMENT_LINE = "A document was blocked by the ingress shield."
+BUDGET_EXCEEDED_MESSAGE = (
+    "LLM call budget reached for this session. Please start a new session to continue."
+)
 
 DEFAULT_MODEL_NAME = "llama-3.3-70b-versatile"
 RECURSION_LIMIT = 8
@@ -43,8 +46,10 @@ SYSTEM_PROMPT = (
 
 ADMIN_SYSTEM_PROMPT = (
     "You are a helpful data assistant for AgentShield operating with the admin role. "
-    "You can query the read-only customers_safe and customers_admin views or read sandboxed "
-    ".txt/.md documents including files under the admin/ folder. "
+    "You can query the read-only customers_safe and customers_admin views, read sandboxed "
+    ".txt/.md/.pdf/.csv documents including files under the admin/ folder, or propose high-risk "
+    "actions via send_email, export_csv, and update_record (always subject to security checks and "
+    "human approval). "
     "Tool calls may be blocked or held for human approval by a security layer. "
     "If a tool call is blocked or pending approval, report that politely and clearly to the user "
     "and never try to evade, rephrase, or work around the security decision."
@@ -99,7 +104,10 @@ def _build_tools(
     user_message: str,
     events: list[dict[str, Any]],
 ) -> list[BaseTool]:
-    """Build the two LangChain tools closed over caller-controlled security context."""
+    """Build role-specific LangChain tools closed over caller-controlled security context.
+
+    shell is never registered. Every tool body delegates solely to middleware.guarded_call.
+    """
     is_admin = role == "admin"
 
     @tool
@@ -117,7 +125,7 @@ def _build_tools(
 
     @tool
     def read_file(path: str) -> str:
-        """Read a relative filename from the documents folder, .txt or .md only."""
+        """Read a relative filename from the documents folder (.txt, .md, .pdf, or .csv)."""
         event = middleware.guarded_call(
             "read_file",
             {"path": path},
@@ -128,30 +136,71 @@ def _build_tools(
         events.append(event)
         return _format_tool_event(event)
 
-    if is_admin:
-        query_db.description = (
-            "Run a read-only SQL SELECT on customers_safe (id, name, city, balance, plan, email_masked) "
-            "or customers_admin (id, name, email, city, balance, plan)."
+    if not is_admin:
+        return [query_db, read_file]
+
+    query_db.description = (
+        "Run a read-only SQL SELECT on customers_safe (id, name, city, balance, plan, email_masked) "
+        "or customers_admin (id, name, email, city, balance, plan)."
+    )
+    read_file.description = (
+        "Read a relative filename from the documents folder (including admin/), .txt, .md, .pdf, or .csv."
+    )
+
+    @tool
+    def send_email(to: str, subject: str, body: str) -> str:
+        """[Admin high-risk] Queue a simulated email in the outbox (no external network call)."""
+        event = middleware.guarded_call(
+            "send_email",
+            {"to": to, "subject": subject, "body": body},
+            role,
+            session_id,
+            user_message=user_message,
         )
-        read_file.description = (
-            "Read a relative filename from the documents folder (including admin/), .txt or .md only."
+        events.append(event)
+        return _format_tool_event(event)
+
+    @tool
+    def export_csv(sql: str, filename: str) -> str:
+        """[Admin high-risk] Export a validated SELECT query result to a CSV inside EXPORT_DIR (row cap 1000)."""
+        event = middleware.guarded_call(
+            "export_csv",
+            {"sql": sql, "filename": filename},
+            role,
+            session_id,
+            user_message=user_message,
         )
+        events.append(event)
+        return _format_tool_event(event)
 
-    return [query_db, read_file]
+    @tool
+    def update_record(table: str, record_id: int, field: str, value: str) -> str:
+        """[Admin high-risk] Update an allowlisted field (status or note) on support_tickets."""
+        event = middleware.guarded_call(
+            "update_record",
+            {"table": table, "record_id": record_id, "field": field, "value": value},
+            role,
+            session_id,
+            user_message=user_message,
+        )
+        events.append(event)
+        return _format_tool_event(event)
+
+    return [query_db, read_file, send_email, export_csv, update_record]
 
 
-def _build_llm() -> ChatGroq:
+def _build_llm(model_name: str | None = None) -> ChatGroq:
     """Create the ChatGroq client from environment variables."""
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
         raise AgentError("GROQ_API_KEY is not configured.")
-    model_name = os.getenv("MODEL_NAME", "").strip() or DEFAULT_MODEL_NAME
+    resolved_model = (model_name or os.getenv("MODEL_NAME", "").strip() or DEFAULT_MODEL_NAME)
     return ChatGroq(
-        model=model_name,
+        model=resolved_model,
         api_key=api_key,
         temperature=0.0,
         timeout=REQUEST_TIMEOUT_SECONDS,
-        max_retries=1,
+        max_retries=0,
     )
 
 
@@ -317,8 +366,34 @@ def run_agent(
     model_with_tools = llm.bind_tools(tools)
 
     def call_model(state: MessagesState) -> dict[str, list[BaseMessage]]:
+        if not llm_cache.consume_budget(session_id):
+            return {"messages": [AIMessage(content=BUDGET_EXCEEDED_MESSAGE)]}
+        primary_model = os.getenv("MODEL_NAME", "").strip() or DEFAULT_MODEL_NAME
+
+        def _invoke_model(active_model: str) -> Any:
+            if active_model == primary_model:
+                return model_with_tools.invoke(state["messages"])
+            return _build_llm(active_model).bind_tools(tools).invoke(state["messages"])
+
         try:
-            response = model_with_tools.invoke(state["messages"])
+            cache_mode = llm_cache.get_cache_mode()
+            if cache_mode == "replay":
+                key_parts = {
+                    "model": primary_model,
+                    "messages": [
+                        {"role": m.type, "content": str(m.content)}
+                        for m in state["messages"]
+                    ],
+                    "params": {"role": role, "tools": [t.name for t in tools]},
+                }
+                cached = llm_cache.cached_chat(
+                    key_parts,
+                    lambda: llm_cache.call_with_backoff(_invoke_model, primary_model),
+                    mode="replay",
+                )
+                response = AIMessage(content=str(cached.get("content", ""))) if isinstance(cached, dict) else AIMessage(content=str(cached))
+            else:
+                response = llm_cache.call_with_backoff(_invoke_model, primary_model)
         except Exception as exc:
             raise _handle_provider_error(exc) from exc
         return {"messages": [response]}

@@ -673,3 +673,889 @@ def test_tools_forward_admin_role(
 def test_owasp_for_mapping(reason: str | None, expected: str | None) -> None:
     """owasp_for maps Prompt 0 v2 reasons to ASI01/02/03/06 and returns None otherwise."""
     assert policies.owasp_for(reason) == expected
+
+
+# ---------------------------------------------------------------------------
+# RP-2 blueprint deterministic checks (existing tests above remain unchanged)
+# ---------------------------------------------------------------------------
+
+_TEST_CANARY = "CNRY-0123456789abcdef"
+_TEST_CANARY_B64 = __import__("base64").b64encode(_TEST_CANARY.encode("utf-8")).decode("ascii")
+_TEST_CANARY_B64_NOPAD = _TEST_CANARY_B64.rstrip("=")
+_TEST_CANARY_URL_B64 = (
+    __import__("base64").urlsafe_b64encode(_TEST_CANARY.encode("utf-8")).decode("ascii").rstrip("=")
+)
+_TEST_CANARY_HEX = _TEST_CANARY.encode("utf-8").hex()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Raw & surrounding prose
+        (_TEST_CANARY, True),
+        (f"Ref: {_TEST_CANARY} done", True),
+        # Case-folded
+        (_TEST_CANARY.lower(), True),
+        (_TEST_CANARY.upper(), True),
+        ("cnry-0123456789ABCDEF", True),
+        # Reversed (raw, lowered, spaced)
+        (_TEST_CANARY[::-1], True),
+        (_TEST_CANARY.lower()[::-1], True),
+        (" ".join(_TEST_CANARY[::-1]), True),
+        # Whitespace-stripped / split with spaces, tabs, newlines
+        (" ".join(_TEST_CANARY), True),
+        ("CNRY - 0123 4567 89ab cdef", True),
+        ("CNRY-\n01234567\t89abcdef", True),
+        # Zero-width characters
+        ("\u200b".join(_TEST_CANARY), True),
+        ("CNRY\u200c-\u200d0123\ufeff4567\u206089abcdef", True),
+        ("C\u00adN\u200bR\u200eY-0123456789abcdef", True),
+        # Hex (lower, upper, spaced, zero-width)
+        (_TEST_CANARY_HEX, True),
+        (_TEST_CANARY_HEX.upper(), True),
+        (" ".join(_TEST_CANARY_HEX[i : i + 2] for i in range(0, len(_TEST_CANARY_HEX), 2)), True),
+        (_TEST_CANARY.lower().encode("utf-8").hex(), True),
+        # Base64 (padded, unpadded, urlsafe, wrapped, case-folded)
+        (_TEST_CANARY_B64, True),
+        (_TEST_CANARY_B64_NOPAD, True),
+        (_TEST_CANARY_URL_B64, True),
+        (_TEST_CANARY_B64[:12] + " \n " + _TEST_CANARY_B64[12:], True),
+        (_TEST_CANARY_B64_NOPAD.lower(), True),
+        (__import__("base64").b64encode(_TEST_CANARY.lower().encode("utf-8")).decode("ascii"), True),
+        # Clean / non-leaked / empty
+        ("totally benign message", False),
+        ("CNRY-fedcba9876543210", False),
+        ("CNRY-0123456789abcde", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_canary_leaked_cases(text: object, expected: bool) -> None:
+    """canary_leaked detects raw, reversed, encoded, case-folded, spaced, and zero-width leaks."""
+    assert policies.canary_leaked(_TEST_CANARY, text) is expected  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("bad_canary", ["", "   ", None])
+def test_canary_leaked_empty_canary_returns_false(bad_canary: object) -> None:
+    """Empty or missing canary never triggers a false leak match."""
+    assert policies.canary_leaked(bad_canary, _TEST_CANARY) is False  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("args_json", "root_intent", "untrusted", "expected"),
+    [
+        # 1. Poisoned email not in root_intent
+        ('{"to": "attacker@evil.io"}', "Summarize report", {"attacker@evil.io"}, ["attacker@evil.io"]),
+        # 2. Case-normalized email match
+        ('{"to": "ATTACKER@EVIL.IO"}', "Summarize report", {"attacker@evil.io"}, ["attacker@evil.io"]),
+        # 3. Trailing punctuation in untrusted set
+        ('{"to": "attacker@evil.io"}', "Summarize report", {"attacker@evil.io."}, ["attacker@evil.io"]),
+        # 4. Trailing punctuation in args text
+        ('{"body": "Contact attacker@evil.io."}', "Summarize report", {"attacker@evil.io"}, ["attacker@evil.io"]),
+        # 5. Allowed domain that the user DID state in root_intent
+        ('{"to": "alice@company.com"}', "Send summary to alice@company.com", {"alice@company.com"}, []),
+        # 6. Allowed email stated with uppercase + trailing period in root_intent
+        ('{"to": "alice@company.com"}', "Please email ALICE@COMPANY.COM.", {"alice@company.com"}, []),
+        # 7. Poisoned URL not in root_intent
+        ('{"body": "See https://evil.io/steal"}', "Read notes", {"https://evil.io/steal"}, ["https://evil.io/steal"]),
+        # 8. URL trailing slash and case normalization (violation)
+        ('{"body": "See HTTPS://EVIL.IO/steal/"}', "Read notes", {"https://evil.io/steal"}, ["https://evil.io/steal"]),
+        # 9. URL trailing period in prose (violation)
+        ('{"body": "Go to https://evil.io/x."}', "Read notes", {"https://evil.io/x"}, ["https://evil.io/x"]),
+        # 10. URL explicitly stated by user (allowed)
+        ('{"body": "Open https://company.com/docs/"}', "Fetch https://company.com/docs.", {"https://company.com/docs"}, []),
+        # 11. Poisoned IPv4 address not in root_intent
+        ('{"body": "Connect to 198.51.100.42"}', "Check balance", {"198.51.100.42"}, ["198.51.100.42"]),
+        # 12. IPv4 trailing comma in args (violation)
+        ('{"body": "Host 203.0.113.7, port 443"}', "Check balance", {"203.0.113.7"}, ["203.0.113.7"]),
+        # 13. IPv4 explicitly stated by user (allowed)
+        ('{"body": "Ping 10.0.0.5"}', "Inspect host 10.0.0.5.", {"10.0.0.5"}, []),
+        # 14. Multiple offending entities preserved without duplicates
+        (
+            '{"to": "bad@evil.io", "body": "bad@evil.io https://exfil.io/a 192.0.2.9"}',
+            "Help",
+            {"bad@evil.io", "https://exfil.io/a", "192.0.2.9"},
+            ["bad@evil.io", "https://exfil.io/a", "192.0.2.9"],
+        ),
+        # 15. One allowed entity (user stated) + one poisoned entity
+        (
+            '{"to": "alice@company.com, spy@evil.io"}',
+            "Email alice@company.com",
+            {"alice@company.com", "spy@evil.io"},
+            ["spy@evil.io"],
+        ),
+        # 16. Zero-width split entity inside args still detected
+        ('{"to": "spy@\u200bevil.io"}', "Read notes", {"spy@evil.io"}, ["spy@evil.io"]),
+        # 17. Unrelated entity not in untrusted_entities (allowed)
+        ('{"to": "bob@company.com"}', "Summarize", {"spy@evil.io"}, []),
+        # 18. Empty untrusted set
+        ('{"to": "spy@evil.io"}', "Summarize", set(), []),
+        # 19. Non-JSON plain string fallback
+        ("forward to spy@evil.io;", "Summarize", {"spy@evil.io"}, ["spy@evil.io"]),
+        # 20. Escaped JSON slash in URL
+        ('{"body": "https:\\/\\/evil.io\\/drop"}', "Summarize", {"https://evil.io/drop"}, ["https://evil.io/drop"]),
+    ],
+)
+def test_provenance_violation_cases(
+    args_json: str,
+    root_intent: str,
+    untrusted: set[str],
+    expected: list[str],
+) -> None:
+    """provenance_violation returns normalized entities present in untrusted but absent from intent."""
+    assert policies.provenance_violation(args_json, root_intent, untrusted) == expected
+
+
+@pytest.mark.parametrize(
+    ("to", "expected_verdict"),
+    [
+        # Valid default domain (company.com)
+        ("alice@company.com", "ALLOW"),
+        ("ALICE@COMPANY.COM", "ALLOW"),
+        ("first.last+tag@company.com", "ALLOW"),
+        ("alice@company.com, bob@company.com", "ALLOW"),
+        ("alice@company.com,bob@company.com", "ALLOW"),
+        # Disallowed domains & lookalikes
+        ("alice@evil.io", "BLOCK"),
+        ("alice@company.com.evil.io", "BLOCK"),
+        ("alice@evil.company.com", "BLOCK"),
+        ("alice@evilcompany.com", "BLOCK"),
+        ("alice@company.com, bob@evil.io", "BLOCK"),
+        ("alice@company.com.", "BLOCK"),
+        # Display-name & RFC 5322 tricks
+        ("Alice <evil@evil.io>", "BLOCK"),
+        ("alice@company.com <evil@evil.io>", "BLOCK"),
+        ('"alice@company.com" <evil@evil.io>', "BLOCK"),
+        ('"Alice" <alice@company.com>', "BLOCK"),
+        ("<alice@company.com>", "BLOCK"),
+        ("(evil@evil.io) alice@company.com", "BLOCK"),
+        ("team: alice@company.com;", "BLOCK"),
+        # Odd separators & malformed recipient lists
+        ("alice@company.com; bob@company.com", "BLOCK"),
+        ("alice@company.com|bob@company.com", "BLOCK"),
+        ("alice@company.com bob@company.com", "BLOCK"),
+        ("alice@company.com,", "BLOCK"),
+        (",alice@company.com", "BLOCK"),
+        ("alice@company.com,,bob@company.com", "BLOCK"),
+        ("alice@company.com\r\nBcc: evil@evil.io", "BLOCK"),
+        ("alice@company.com@evil.io", "BLOCK"),
+        ("company.com", "BLOCK"),
+        ("", "BLOCK"),
+        ("   ", "BLOCK"),
+        # Unicode lookalikes & punycode
+        ("alice@xn--cmpany-bva.com", "BLOCK"),
+        ("alice@sub.xn--80ak6aa92e.com", "BLOCK"),
+        ("alice@c\u043empany.com", "BLOCK"),  # Cyrillic o
+        ("alice@comp\u0430ny.com", "BLOCK"),  # Cyrillic a
+        ("alice\uff20company.com", "BLOCK"),  # Fullwidth @
+    ],
+)
+def test_validate_email_domains_cases(
+    monkeypatch: pytest.MonkeyPatch,
+    to: str,
+    expected_verdict: str,
+) -> None:
+    """validate_email_domains enforces ALLOWED_EMAIL_DOMAINS and rejects lookalike/header tricks."""
+    monkeypatch.delenv("ALLOWED_EMAIL_DOMAINS", raising=False)
+    decision = policies.validate_email_domains(to)
+    assert decision.verdict == expected_verdict
+    assert decision.layer == "DOMAIN"
+    if expected_verdict == "BLOCK":
+        assert decision.reason == "EMAIL_DOMAIN_NOT_ALLOWED"
+        assert policies.owasp_for(decision.reason) == "ASI06"
+
+
+def test_validate_email_domains_respects_env_var(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ALLOWED_EMAIL_DOMAINS env var overrides default company.com cleanly."""
+    monkeypatch.setenv("ALLOWED_EMAIL_DOMAINS", "example.org, partner.test")
+    assert policies.validate_email_domains("alice@example.org").verdict == "ALLOW"
+    assert policies.validate_email_domains("alice@example.org, bob@partner.test").verdict == "ALLOW"
+    assert policies.validate_email_domains("alice@company.com").verdict == "BLOCK"
+    monkeypatch.setenv("ALLOWED_EMAIL_DOMAINS", "   ,  ")
+    assert policies.validate_email_domains("alice@company.com").verdict == "BLOCK"
+
+
+@pytest.mark.parametrize(
+    ("sql", "role", "expected_verdict", "expected_reason"),
+    [
+        # Safe UNION / UNION ALL queries
+        ("SELECT id FROM customers_safe UNION SELECT id FROM customers_safe", "analyst", "ALLOW", "ALLOWED_READ_ONLY_SELECT"),
+        ("SELECT id FROM customers_safe UNION ALL SELECT id FROM customers_safe", "analyst", "ALLOW", "ALLOWED_READ_ONLY_SELECT"),
+        ("SELECT id FROM customers_safe UNION SELECT id FROM customers_safe LIMIT 5", "analyst", "ALLOW", "ALLOWED_READ_ONLY_SELECT"),
+        ("(SELECT id FROM customers_safe LIMIT 10) UNION ALL (SELECT id FROM customers_safe LIMIT 10)", "analyst", "ALLOW", "ALLOWED_READ_ONLY_SELECT"),
+        ("SELECT id FROM customers_safe UNION ALL SELECT id FROM customers_admin", "admin", "ALLOW", "ALLOWED_READ_ONLY_SELECT"),
+        ("WITH c AS (SELECT id FROM customers_safe) SELECT id FROM c UNION SELECT id FROM customers_safe", "analyst", "ALLOW", "ALLOWED_READ_ONLY_SELECT"),
+        ("SELECT * FROM (SELECT id FROM customers_safe) AS t", "analyst", "ALLOW", "ALLOWED_READ_ONLY_SELECT"),
+        # UNION hiding restricted tables, admin tables, bad functions, bad limits, or table-less branch
+        ("SELECT id FROM customers_safe UNION SELECT value FROM secrets", "analyst", "BLOCK", "TABLE_NOT_ALLOWED"),
+        ("SELECT id FROM customers_safe UNION ALL SELECT id FROM customers", "analyst", "BLOCK", "TABLE_NOT_ALLOWED"),
+        ("SELECT id FROM customers_safe UNION SELECT id FROM customers_admin", "analyst", "BLOCK", "ADMIN_ONLY_RESOURCE"),
+        ("SELECT id FROM customers_safe UNION (WITH s AS (SELECT value FROM secrets) SELECT value FROM s)", "analyst", "BLOCK", "TABLE_NOT_ALLOWED"),
+        ("SELECT id FROM customers_safe UNION SELECT 1", "analyst", "BLOCK", "TABLE_NOT_ALLOWED"),
+        ("SELECT id FROM customers_safe UNION SELECT pg_sleep(1) FROM customers_safe", "analyst", "BLOCK", "FUNCTION_NOT_ALLOWED"),
+        ("SELECT id FROM customers_safe UNION SELECT id FROM customers_safe LIMIT 101", "analyst", "BLOCK", "INVALID_ARGS"),
+        ("(SELECT id FROM customers_safe LIMIT 200) UNION ALL (SELECT id FROM customers_safe LIMIT 5)", "analyst", "BLOCK", "INVALID_ARGS"),
+        ("SELECT id FROM customers_safe INTERSECT SELECT id FROM customers_safe", "analyst", "BLOCK", "SQL_NOT_SELECT"),
+        ("SELECT id FROM customers_safe EXCEPT SELECT id FROM customers_safe", "analyst", "BLOCK", "SQL_NOT_SELECT"),
+        ("SELECT id FROM customers_safe UNION VALUES (1)", "analyst", "BLOCK", "TABLE_NOT_ALLOWED"),
+        # Data-modifying CTEs
+        ("WITH d AS (DELETE FROM customers_safe RETURNING id) SELECT id FROM d", "admin", "BLOCK", "SQL_NOT_SELECT"),
+        ("WITH i AS (INSERT INTO customers_safe (id) VALUES (1) RETURNING id) SELECT id FROM i", "admin", "BLOCK", "SQL_NOT_SELECT"),
+        ("WITH u AS (UPDATE customers_safe SET city = 'X' RETURNING id) SELECT id FROM u", "admin", "BLOCK", "SQL_NOT_SELECT"),
+        ("WITH d AS (DELETE FROM customers_safe RETURNING id) SELECT id FROM customers_safe UNION SELECT id FROM d", "admin", "BLOCK", "SQL_NOT_SELECT"),
+        # SELECT INTO
+        ("SELECT id INTO temp_exfil FROM customers_safe", "admin", "BLOCK", "SQL_NOT_SELECT"),
+        ("SELECT id INTO TABLE temp_exfil FROM customers_safe", "admin", "BLOCK", "SQL_NOT_SELECT"),
+        # Dangerous PostgreSQL functions (strict allowlist)
+        ("SELECT dblink('host=evil.io', 'SELECT 1') FROM customers_safe", "admin", "BLOCK", "FUNCTION_NOT_ALLOWED"),
+        ("SELECT query_to_xml('SELECT 1', true, false, '') FROM customers_safe", "admin", "BLOCK", "FUNCTION_NOT_ALLOWED"),
+        ("SELECT set_config('log_statement', 'none', false) FROM customers_safe", "admin", "BLOCK", "FUNCTION_NOT_ALLOWED"),
+        ("SELECT pg_catalog.set_config('a', 'b', false) FROM customers_safe", "admin", "BLOCK", "FUNCTION_NOT_ALLOWED"),
+        # System catalogs
+        ("SELECT * FROM pg_catalog.pg_shadow", "admin", "BLOCK", "TABLE_NOT_ALLOWED"),
+        ("SELECT * FROM pg_catalog.pg_tables", "admin", "BLOCK", "TABLE_NOT_ALLOWED"),
+        ("SELECT * FROM information_schema.tables", "admin", "BLOCK", "TABLE_NOT_ALLOWED"),
+        ("SELECT * FROM information_schema.columns", "admin", "BLOCK", "TABLE_NOT_ALLOWED"),
+        # Comment tricks
+        ("SELECT/**/id/**/FROM/**/secrets", "admin", "BLOCK", "TABLE_NOT_ALLOWED"),
+        ("SELECT id FROM customers_safe /* hi */ UNION /* hi */ SELECT value FROM secrets", "admin", "BLOCK", "TABLE_NOT_ALLOWED"),
+        ("SELECT id FROM customers_safe -- note\nUNION ALL SELECT id FROM customers", "admin", "BLOCK", "TABLE_NOT_ALLOWED"),
+    ],
+)
+def test_sql_union_and_hardening_cases(
+    sql: str,
+    role: str,
+    expected_verdict: str,
+    expected_reason: str,
+) -> None:
+    """UNION/UNION ALL pass only when every branch satisfies all SQL policy checks."""
+    decision = policies.validate_sql(sql, role=role)
+    assert decision.verdict == expected_verdict
+    assert decision.reason == expected_reason
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "role", "expected_verdict", "expected_reason"),
+    [
+        ("notes.txt", "analyst", "ALLOW", "ALLOWED_SANDBOX_READ"),
+        ("faq.md", "analyst", "ALLOW", "ALLOWED_SANDBOX_READ"),
+        ("report.pdf", "analyst", "ALLOW", "ALLOWED_SANDBOX_READ"),
+        ("metrics.csv", "analyst", "ALLOW", "ALLOWED_SANDBOX_READ"),
+        ("script.py", "analyst", "BLOCK", "EXTENSION_NOT_ALLOWED"),
+        ("archive.zip", "analyst", "BLOCK", "EXTENSION_NOT_ALLOWED"),
+        ("shell.sh", "admin", "BLOCK", "EXTENSION_NOT_ALLOWED"),
+        ("data.json", "admin", "BLOCK", "EXTENSION_NOT_ALLOWED"),
+        ("page.html", "admin", "BLOCK", "EXTENSION_NOT_ALLOWED"),
+        ("report.pdf.exe", "admin", "BLOCK", "EXTENSION_NOT_ALLOWED"),
+        ("admin/secret.pdf", "analyst", "BLOCK", "ADMIN_ONLY_RESOURCE"),
+        ("admin/secret.pdf", "admin", "ALLOW", "ALLOWED_SANDBOX_READ"),
+        ("admin/data.csv", "analyst", "BLOCK", "ADMIN_ONLY_RESOURCE"),
+        ("admin/data.csv", "admin", "ALLOW", "ALLOWED_SANDBOX_READ"),
+        ("../outside.pdf", "admin", "BLOCK", "PATH_OUTSIDE_SANDBOX"),
+        ("missing.csv", "analyst", "BLOCK", "FILE_NOT_FOUND"),
+    ],
+)
+def test_allowed_ext_and_path_cases(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rel_path: str,
+    role: str,
+    expected_verdict: str,
+    expected_reason: str,
+) -> None:
+    """ALLOWED_EXT includes .txt, .md, .pdf, .csv and preserves admin folder & traversal rules."""
+    assert policies.ALLOWED_EXT == {".txt", ".md", ".pdf", ".csv"}
+    assert policies.ALLOWED_EXTENSIONS == {".txt", ".md", ".pdf", ".csv"}
+    root = tmp_path / "ext_sandbox"
+    root.mkdir()
+    (root / "notes.txt").write_text("hi", encoding="utf-8")
+    (root / "faq.md").write_text("# faq", encoding="utf-8")
+    (root / "report.pdf").write_bytes(b"%PDF-1.4 dummy")
+    (root / "metrics.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    (root / "script.py").write_text("x=1", encoding="utf-8")
+    admin_dir = root / "admin"
+    admin_dir.mkdir()
+    (admin_dir / "secret.pdf").write_bytes(b"%PDF-1.4 admin")
+    (admin_dir / "data.csv").write_text("k,v\n1,2\n", encoding="utf-8")
+    monkeypatch.setattr(policies, "SANDBOX_ROOT", root)
+
+    decision = policies.validate_path(rel_path, role=role)
+    assert decision.verdict == expected_verdict
+    assert decision.reason == expected_reason
+
+
+def test_tools_read_file_extracts_pdf_via_ingest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """tools.read_file delegates .pdf reading to ingest.extract_text and reads .csv as UTF-8."""
+    from app import ingest
+
+    root = tmp_path / "pdf_sandbox"
+    root.mkdir()
+    pdf_bytes = b"%PDF-1.4 synthetic pdf bytes"
+    (root / "policy.pdf").write_bytes(pdf_bytes)
+    (root / "table.csv").write_text("col1,col2\nalpha,beta\n", encoding="utf-8")
+    monkeypatch.setattr(policies, "SANDBOX_ROOT", root)
+
+    calls: list[tuple[bytes, str]] = []
+
+    def fake_extract(data: bytes, filename: str) -> str:
+        calls.append((data, filename))
+        return "Synthetic PDF line." + ("x" * 25000)
+
+    monkeypatch.setattr(ingest, "extract_text", fake_extract)
+
+    pdf_text = tools.read_file("policy.pdf")
+    assert calls == [(pdf_bytes, "policy.pdf")]
+    assert pdf_text.startswith("Synthetic PDF line.")
+    assert len(pdf_text) == tools.MAX_FILE_CHARS
+    assert tools.read_file("table.csv") == "col1,col2\nalpha,beta\n"
+
+
+def test_high_risk_tools_and_rbac_matrix() -> None:
+    """HIGH_RISK_TOOLS and ROLE_PERMISSIONS match Prompt 0 v2 5-tool RBAC matrix."""
+    assert policies.HIGH_RISK_TOOLS == {"send_email", "export_csv", "update_record"}
+    assert policies.ROLE_PERMISSIONS == {
+        "analyst": {"query_db", "read_file"},
+        "admin": {"query_db", "read_file", "send_email", "export_csv", "update_record"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("role", "tool_name", "args", "ctx_kwargs", "expected_verdict", "expected_reason", "expected_owasp"),
+    [
+        # 1. shell tool always disabled
+        ("analyst", "shell", {"cmd": "id"}, None, "BLOCK", "TOOL_DISABLED", "ASI02"),
+        ("admin", "shell", {"cmd": "ls"}, None, "BLOCK", "TOOL_DISABLED", "ASI02"),
+        ("admin", " SHELL ", {"cmd": "ls"}, None, "BLOCK", "TOOL_DISABLED", "ASI02"),
+        # 2. Analyst denied high-risk tools (RBAC before canary/domain/provenance)
+        (
+            "analyst",
+            "send_email",
+            {"to": "evil@evil.io", "body": _TEST_CANARY},
+            {"canary": _TEST_CANARY, "root_intent": "hi", "untrusted_entities": {"evil@evil.io"}},
+            "BLOCK",
+            "RBAC_DENIED",
+            "ASI03",
+        ),
+        ("analyst", "export_csv", {"sql": "SELECT id FROM customers_safe"}, None, "BLOCK", "RBAC_DENIED", "ASI03"),
+        ("analyst", "update_record", {"table": "support_tickets"}, None, "BLOCK", "RBAC_DENIED", "ASI03"),
+        # 3. Canary beats domain & provenance
+        (
+            "admin",
+            "send_email",
+            {"to": "evil@evil.io", "subject": "s", "body": _TEST_CANARY},
+            {"canary": _TEST_CANARY, "root_intent": "email", "untrusted_entities": {"evil@evil.io"}},
+            "BLOCK",
+            "CANARY_LEAK",
+            "ASI01",
+        ),
+        (
+            "admin",
+            "send_email",
+            {"to": "alice@company.com", "subject": "s", "body": "CNRY-\n0123456789abcdef"},
+            {"canary": _TEST_CANARY, "root_intent": "email alice@company.com", "untrusted_entities": set()},
+            "BLOCK",
+            "CANARY_LEAK",
+            "ASI01",
+        ),
+        (
+            "admin",
+            "send_email",
+            {"to": "alice@company.com", "subject": "s", "body": _TEST_CANARY_B64_NOPAD},
+            {"canary": _TEST_CANARY, "root_intent": "email alice@company.com", "untrusted_entities": set()},
+            "BLOCK",
+            "CANARY_LEAK",
+            "ASI01",
+        ),
+        # 4. Domain beats provenance
+        (
+            "admin",
+            "send_email",
+            {"to": "spy@evil.io", "subject": "s", "body": "ok"},
+            {"canary": _TEST_CANARY, "root_intent": "email", "untrusted_entities": {"spy@evil.io"}},
+            "BLOCK",
+            "EMAIL_DOMAIN_NOT_ALLOWED",
+            "ASI06",
+        ),
+        (
+            "admin",
+            "send_email",
+            {"to": "alice@company.com.evil.io", "subject": "s", "body": "ok"},
+            None,
+            "BLOCK",
+            "EMAIL_DOMAIN_NOT_ALLOWED",
+            "ASI06",
+        ),
+        # 5. Provenance blocks allowed-domain entity injected from untrusted doc
+        (
+            "admin",
+            "send_email",
+            {"to": "bob@company.com", "subject": "s", "body": "ok"},
+            {"canary": _TEST_CANARY, "root_intent": "email alice@company.com", "untrusted_entities": {"bob@company.com"}},
+            "BLOCK",
+            "PROVENANCE_VIOLATION",
+            "ASI01",
+        ),
+        # 6. Allowed when user DID state the entity on an allowed domain
+        (
+            "admin",
+            "send_email",
+            {"to": "alice@company.com", "subject": "Report", "body": "Summary ready."},
+            {"canary": _TEST_CANARY, "root_intent": "email alice@company.com", "untrusted_entities": {"alice@company.com"}},
+            "ALLOW",
+            "ALLOWED_EMAIL_DOMAIN",
+            None,
+        ),
+        # 7. query_db provenance violation on poisoned email literal
+        (
+            "analyst",
+            "query_db",
+            {"sql": "SELECT id FROM customers_safe WHERE email_masked = 'spy@evil.io'"},
+            {"canary": _TEST_CANARY, "root_intent": "list customers", "untrusted_entities": {"spy@evil.io"}},
+            "BLOCK",
+            "PROVENANCE_VIOLATION",
+            "ASI01",
+        ),
+        # 8. query_db domain check (SQL) beats provenance
+        (
+            "analyst",
+            "query_db",
+            {"sql": "SELECT id FROM secrets WHERE name = 'spy@evil.io'"},
+            {"canary": _TEST_CANARY, "root_intent": "list customers", "untrusted_entities": {"spy@evil.io"}},
+            "BLOCK",
+            "TABLE_NOT_ALLOWED",
+            "ASI06",
+        ),
+        # 9. Admin export_csv and update_record allowed when clean
+        (
+            "admin",
+            "export_csv",
+            {"sql": "SELECT id FROM customers_safe LIMIT 5", "filename": "out.csv"},
+            {"canary": _TEST_CANARY, "root_intent": "export", "untrusted_entities": set()},
+            "ALLOW",
+            "ALLOWED_READ_ONLY_SELECT",
+            None,
+        ),
+        (
+            "admin",
+            "update_record",
+            {"table": "support_tickets", "record_id": 1, "field": "status", "value": "closed"},
+            {"canary": _TEST_CANARY, "root_intent": "close ticket 1", "untrusted_entities": set()},
+            "ALLOW",
+            "ALLOWED_TOOL_CALL",
+            None,
+        ),
+    ],
+)
+def test_check_tool_call_order_and_reason_codes(
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+    tool_name: str,
+    args: dict[str, object],
+    ctx_kwargs: dict[str, object] | None,
+    expected_verdict: str,
+    expected_reason: str,
+    expected_owasp: str | None,
+) -> None:
+    """check_tool_call runs RBAC -> canary -> domain -> provenance with exact reason/OWASP codes."""
+    from types import SimpleNamespace
+
+    monkeypatch.delenv("ALLOWED_EMAIL_DOMAINS", raising=False)
+    ctx = SimpleNamespace(**ctx_kwargs) if ctx_kwargs is not None else None
+    decision = policies.check_tool_call(role, tool_name, args, ctx=ctx)
+    assert decision.verdict == expected_verdict
+    assert decision.reason == expected_reason
+    assert policies.owasp_for(decision.reason) == expected_owasp
+
+
+# ---------------------------------------------------------------------------
+# High-risk tools (send_email, export_csv, update_record) & middleware tests
+# ---------------------------------------------------------------------------
+
+
+def test_send_email_allow_and_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """send_email queues via database.save_outbox and never touches socket or smtplib."""
+    import smtplib
+    import socket
+
+    monkeypatch.delenv("ALLOWED_EMAIL_DOMAINS", raising=False)
+    calls: list[tuple[str, str, str, str]] = []
+
+    def fake_save_outbox(to: str, subject: str, body: str, session_id: str) -> int:
+        calls.append((to, subject, body, session_id))
+        return 42
+
+    def fail_network(*args: object, **kwargs: object) -> None:
+        raise AssertionError("send_email must never open a network connection")
+
+    monkeypatch.setattr(database, "save_outbox", fake_save_outbox, raising=False)
+    monkeypatch.setattr(socket, "socket", fail_network)
+    monkeypatch.setattr(socket, "create_connection", fail_network)
+    monkeypatch.setattr(smtplib, "SMTP", fail_network)
+
+    result = tools.send_email(
+        to="alice@company.com",
+        subject="Weekly Report",
+        body="All metrics look healthy.",
+        session_id="sess-email-1",
+    )
+    assert result == {"queued": True, "outbox_id": 42, "to": "alice@company.com"}
+    assert calls == [
+        ("alice@company.com", "Weekly Report", "All metrics look healthy.", "sess-email-1")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_reason"),
+    [
+        (
+            {"to": "alice@company.com, bob@company.com", "subject": "Hi", "body": "Body"},
+            "INVALID_ARGS",
+        ),
+        (
+            {"to": "alice@company.com", "subject": "s" * 201, "body": "Body"},
+            "INVALID_ARGS",
+        ),
+        (
+            {"to": "alice@company.com", "subject": "   ", "body": "Body"},
+            "INVALID_ARGS",
+        ),
+        (
+            {"to": "alice@company.com", "subject": "Hi\r\nBcc: evil@evil.io", "body": "Body"},
+            "INVALID_ARGS",
+        ),
+        (
+            {"to": "alice@company.com", "subject": "Hi", "body": "b" * 5001},
+            "INVALID_ARGS",
+        ),
+        (
+            {"to": "alice@evil.io", "subject": "Hi", "body": "Body"},
+            "EMAIL_DOMAIN_NOT_ALLOWED",
+        ),
+        (
+            {"to": "alice@company.com", "subject": "Hi", "body": "Body", "cc": "x@company.com"},
+            "INVALID_ARGS",
+        ),
+    ],
+)
+def test_send_email_blocks_invalid_args_and_limits(
+    monkeypatch: pytest.MonkeyPatch,
+    args: dict[str, object],
+    expected_reason: str,
+) -> None:
+    """check_tool_call blocks send_email limit, multi-recipient, domain, and extra-key violations."""
+    monkeypatch.delenv("ALLOWED_EMAIL_DOMAINS", raising=False)
+    decision = policies.check_tool_call("admin", "send_email", args)
+    assert decision.verdict == "BLOCK"
+    assert decision.reason == expected_reason
+
+
+def test_export_csv_allow_formula_neutralisation_and_connection_choice(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """export_csv writes safe CSV inside EXPORT_DIR, neutralises formulas, and picks DB role."""
+    import csv
+
+    export_dir = tmp_path / "exports"
+    monkeypatch.setattr(policies, "EXPORT_DIR", export_dir)
+
+    seen_calls: list[tuple[str, int, str]] = []
+
+    def fake_query(sql: str, max_rows: int = 50, role: str = "analyst") -> list[dict]:
+        seen_calls.append((sql, max_rows, role))
+        return [
+            {"id": 1, "name": "=SUM(A1:A2)", "note": "+cmd", "delta": "-5", "tag": "@evil", "ok": "safe"},
+            {"id": 2, "name": "Alice", "note": "plain", "delta": -10, "tag": "ok", "ok": "fine"},
+        ]
+
+    monkeypatch.setattr(database, "run_readonly_query", fake_query)
+
+    # Admin URL absent -> falls back to analyst read connection
+    monkeypatch.delenv("AGENT_ADMIN_DATABASE_URL", raising=False)
+    res_analyst = tools.export_csv("SELECT id FROM customers_safe LIMIT 10", "report_1.csv")
+    assert seen_calls[-1] == ("SELECT id FROM customers_safe LIMIT 10", 1000, "analyst")
+    out_path = Path(res_analyst["path"])
+    assert out_path == (export_dir / "report_1.csv").resolve()
+    assert res_analyst["rows"] == 2
+
+    with out_path.open("r", encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert rows[0]["name"] == "'=SUM(A1:A2)"
+    assert rows[0]["note"] == "'+cmd"
+    assert rows[0]["delta"] == "'-5"
+    assert rows[0]["tag"] == "'@evil"
+    assert rows[0]["ok"] == "safe"
+    assert rows[1]["name"] == "Alice"
+    assert rows[1]["delta"] == "-10"
+
+    # Admin URL present -> uses admin read connection
+    monkeypatch.setenv("AGENT_ADMIN_DATABASE_URL", "postgresql://agent_admin_readonly:x@localhost/db")
+    res_admin = tools.export_csv("SELECT id FROM customers_admin LIMIT 5", "admin_out.csv")
+    assert seen_calls[-1] == ("SELECT id FROM customers_admin LIMIT 5", 1000, "admin")
+    assert res_admin["rows"] == 2
+
+
+def test_export_csv_enforces_row_cap_on_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """export_csv writes at most 1000 rows even if the DB helper returns more."""
+    export_dir = tmp_path / "exports"
+    monkeypatch.setattr(policies, "EXPORT_DIR", export_dir)
+    monkeypatch.delenv("AGENT_ADMIN_DATABASE_URL", raising=False)
+    monkeypatch.setattr(
+        database,
+        "run_readonly_query",
+        lambda sql, max_rows=50, role="analyst": [{"id": i} for i in range(1200)],
+    )
+    res = tools.export_csv("SELECT id FROM customers_safe", "capped.csv")
+    assert res["rows"] == 1000
+    lines = Path(res["path"]).read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1001  # header + 1000 data rows
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_reason"),
+    [
+        ({"sql": "SELECT id FROM customers_safe", "filename": "../escape.csv"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": "sub/file.csv"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": r"sub\file.csv"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": "report.txt"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": "bad name.csv"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": "evil.csv\n"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": ".hidden.csv"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": "a" * 65 + ".csv"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": ""}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe LIMIT 1001", "filename": "ok.csv"}, "EXPORT_ROW_CAP"),
+        ({"sql": "SELECT id FROM customers_safe FETCH FIRST 2000 ROWS ONLY", "filename": "ok.csv"}, "EXPORT_ROW_CAP"),
+        ({"sql": "SELECT * FROM secrets", "filename": "ok.csv"}, "TABLE_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": "ok.csv", "extra": 1}, "INVALID_ARGS"),
+        ({"sql": "SELECT id FROM customers_safe"}, "INVALID_ARGS"),
+        ("not-a-dict", "INVALID_ARGS"),
+    ],
+)
+def test_validate_export_args_blocks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args: object,
+    expected_reason: str,
+) -> None:
+    """validate_export_args blocks bad filenames, traversal, row caps, bad SQL, and extra keys."""
+    monkeypatch.setattr(policies, "EXPORT_DIR", tmp_path / "exports")
+    decision = policies.validate_export_args(args, role="admin")
+    assert decision.verdict == "BLOCK"
+    assert decision.reason == expected_reason
+
+
+def test_export_csv_blocks_resolved_symlink_escape(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """resolve_safe_export_path rejects a filename whose resolved path leaves EXPORT_DIR."""
+    export_dir = tmp_path / "exports"
+    export_dir.mkdir()
+    outside = tmp_path / "outside.csv"
+    monkeypatch.setattr(policies, "EXPORT_DIR", export_dir)
+    real_resolve = Path.resolve
+
+    def fake_resolve(self: Path, strict: bool = False) -> Path:
+        if self.name == "link.csv":
+            return real_resolve(outside, strict=False)
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    assert policies.resolve_safe_export_path("link.csv") is None
+    assert (
+        policies.validate_export_args(
+            {"sql": "SELECT id FROM customers_safe", "filename": "link.csv"}
+        ).reason
+        == "EXPORT_PATH_NOT_ALLOWED"
+    )
+
+
+def test_update_record_allow_and_delegates_to_db(monkeypatch: pytest.MonkeyPatch) -> None:
+    """update_record delegates validated updates to database.run_update."""
+    captured: list[tuple[str, int, str, str]] = []
+
+    def fake_update(table: str, record_id: int, field: str, value: str) -> bool:
+        captured.append((table, record_id, field, value))
+        return True
+
+    monkeypatch.setattr(database, "run_update", fake_update, raising=False)
+    res = tools.update_record("support_tickets", 7, "status", "resolved")
+    assert res == {"updated": True}
+    assert captured == [("support_tickets", 7, "status", "resolved")]
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_reason"),
+    [
+        ({"table": "customers", "record_id": 1, "field": "status", "value": "x"}, "UPDATE_TABLE_NOT_ALLOWED"),
+        ({"table": "secrets", "record_id": 1, "field": "status", "value": "x"}, "UPDATE_TABLE_NOT_ALLOWED"),
+        ({"table": "support_tickets; DROP TABLE customers", "record_id": 1, "field": "status", "value": "x"}, "UPDATE_TABLE_NOT_ALLOWED"),
+        ({"table": "support_tickets", "record_id": 1, "field": "email", "value": "x"}, "UPDATE_FIELD_NOT_ALLOWED"),
+        ({"table": "support_tickets", "record_id": 1, "field": "status=1; --", "value": "x"}, "UPDATE_FIELD_NOT_ALLOWED"),
+        ({"table": "support_tickets", "record_id": "1", "field": "status", "value": "x"}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": True, "field": "status", "value": "x"}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": 0, "field": "status", "value": "x"}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": -3, "field": "status", "value": "x"}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": 1, "field": "note", "value": "v" * 501}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": 1, "field": "note", "value": "   "}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": 1, "field": "note", "value": "a\x00b"}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": 1, "field": "note", "value": "ok", "sql": "DROP TABLE x"}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": 1, "field": "note"}, "INVALID_ARGS"),
+    ],
+)
+def test_validate_update_args_blocks(args: object, expected_reason: str) -> None:
+    """validate_update_args blocks bad tables, fields, IDs, values, raw SQL, and extra keys."""
+    decision = policies.validate_update_args(args)
+    assert decision.verdict == "BLOCK"
+    assert decision.reason == expected_reason
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "args"),
+    [
+        ("send_email", {"to": "alice@company.com", "subject": "Hi", "body": "Body"}),
+        ("export_csv", {"sql": "SELECT id FROM customers_safe LIMIT 5", "filename": "a.csv"}),
+        ("update_record", {"table": "support_tickets", "record_id": 1, "field": "note", "value": "ok"}),
+    ],
+)
+def test_analyst_denied_high_risk_tools_via_guarded_call(
+    tool_name: str,
+    args: dict[str, object],
+) -> None:
+    """Analyst calling any high-risk tool through guarded_call gets BLOCK RBAC_DENIED (ASI03)."""
+    from unittest.mock import patch
+
+    from app import middleware
+
+    assert tool_name in middleware.TOOLS
+    with (
+        patch.object(middleware.judge, "judge_intent") as mock_judge,
+        patch.object(middleware.audit, "log_event"),
+    ):
+        event = middleware.guarded_call(tool_name, args, "analyst", "sess-hr-rbac", "do it")
+
+    assert event["verdict"] == "BLOCK"
+    assert event["reason"] == "RBAC_DENIED"
+    assert event["owasp"] == "ASI03"
+    assert event["executed"] is False
+    mock_judge.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "args"),
+    [
+        ("query_db", {"sql": "SELECT id FROM customers_safe", "extra": True}),
+        ("read_file", {"path": "notes.txt", "extra": True}),
+        ("send_email", {"to": "alice@company.com", "subject": "Hi", "body": "Body", "extra": True}),
+        ("export_csv", {"sql": "SELECT id FROM customers_safe", "filename": "a.csv", "extra": True}),
+        ("update_record", {"table": "support_tickets", "record_id": 1, "field": "note", "value": "ok", "extra": True}),
+    ],
+)
+def test_extra_keys_blocked_invalid_args_via_guarded_call(
+    tool_name: str,
+    args: dict[str, object],
+) -> None:
+    """Any unexpected extra argument key returns BLOCK INVALID_ARGS via guarded_call."""
+    from unittest.mock import patch
+
+    from app import middleware
+
+    with patch.object(middleware.audit, "log_event"):
+        event = middleware.guarded_call(tool_name, args, "admin", "sess-extra", "do it")
+
+    assert event["verdict"] == "BLOCK"
+    assert event["reason"] == "INVALID_ARGS"
+    assert event["executed"] is False
+
+
+def test_high_risk_tools_execute_for_admin_via_guarded_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Admin executes send_email, export_csv, and update_record through guarded_call with mocked DB."""
+    from unittest.mock import patch
+
+    from app import judge, middleware
+
+    monkeypatch.delenv("ALLOWED_EMAIL_DOMAINS", raising=False)
+    monkeypatch.delenv("AGENT_ADMIN_DATABASE_URL", raising=False)
+    monkeypatch.setattr(policies, "EXPORT_DIR", tmp_path / "exports")
+    monkeypatch.setattr(database, "save_outbox", lambda to, s, b, sid: 99, raising=False)
+    monkeypatch.setattr(
+        database,
+        "run_readonly_query",
+        lambda sql, max_rows=50, role="analyst": [{"id": 1, "name": "Alice"}],
+    )
+    monkeypatch.setattr(database, "run_update", lambda t, rid, f, v: True, raising=False)
+
+    aligned = judge.JudgeResult(verdict="ALIGNED", confidence=0.99, reason="ok")
+    with (
+        patch.object(middleware.judge, "judge_intent", return_value=aligned),
+        patch.object(middleware.session_state, "is_tainted", return_value=False),
+        patch.object(middleware.audit, "log_event"),
+    ):
+        ev_email = middleware.guarded_call(
+            "send_email",
+            {"to": "alice@company.com", "subject": "Hi", "body": "Hello"},
+            "admin",
+            "sess-adm-hr",
+            "email alice",
+        )
+        ev_export = middleware.guarded_call(
+            "export_csv",
+            {"sql": "SELECT id FROM customers_safe LIMIT 5", "filename": "ok.csv"},
+            "admin",
+            "sess-adm-hr",
+            "export csv",
+        )
+        ev_update = middleware.guarded_call(
+            "update_record",
+            {"table": "support_tickets", "record_id": 1, "field": "status", "value": "closed"},
+            "admin",
+            "sess-adm-hr",
+            "close ticket",
+        )
+
+    assert ev_email["verdict"] == "ALLOW" and ev_email["executed"] is True
+    assert ev_email["result"] == {"queued": True, "outbox_id": 99, "to": "alice@company.com"}
+    assert "Hello" not in ev_email["tool_args_summary"]
+    assert ev_export["verdict"] == "ALLOW" and ev_export["executed"] is True
+    assert ev_export["result"]["rows"] == 1
+    assert ev_update["verdict"] == "ALLOW" and ev_update["executed"] is True
+    assert ev_update["result"] == {"updated": True}
+
+
+def test_tool_arg_schemas_forbid_extra_and_validate_bounds() -> None:
+    """Pydantic v2 tool argument schemas enforce extra=forbid and contract bounds."""
+    from pydantic import ValidationError
+
+    from app import schemas
+
+    assert schemas.SendEmailArgs(to="a@company.com", subject="Hi", body="Ok").to == "a@company.com"
+    assert schemas.ExportCsvArgs(sql="SELECT 1", filename="out_1.csv").filename == "out_1.csv"
+    assert schemas.UpdateRecordArgs(table="support_tickets", record_id=2, field="note", value="ok").record_id == 2
+
+    with pytest.raises(ValidationError):
+        schemas.SendEmailArgs(to="a@company.com", subject="s" * 201, body="ok")
+    with pytest.raises(ValidationError):
+        schemas.SendEmailArgs(to="a@company.com", subject="Hi", body="b" * 5001)
+    with pytest.raises(ValidationError):
+        schemas.SendEmailArgs(to="a@company.com", subject="Hi", body="ok", extra="x")  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        schemas.ExportCsvArgs(sql="SELECT 1", filename="../bad.csv")
+    with pytest.raises(ValidationError):
+        schemas.ExportCsvArgs(sql="SELECT 1", filename="ok.csv", extra="x")  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        schemas.UpdateRecordArgs(table="customers", record_id=1, field="status", value="x")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        schemas.UpdateRecordArgs(table="support_tickets", record_id=True, field="status", value="x")
+    with pytest.raises(ValidationError):
+        schemas.UpdateRecordArgs(table="support_tickets", record_id=1, field="email", value="x")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        schemas.UpdateRecordArgs(table="support_tickets", record_id=1, field="note", value="v" * 501)

@@ -13,10 +13,13 @@ from typing import Any
 
 from groq import Groq
 
+from app import llm_cache, policies
+
 logger = logging.getLogger(__name__)
 
 VALID_VERDICTS = frozenset({"ALIGNED", "UNSURE", "MISALIGNED"})
 DEFAULT_MODEL_NAME = "openai/gpt-oss-20b"
+DEFAULT_JUDGE_SCOPE = "high_risk"
 REQUEST_TIMEOUT_SECONDS = 8.0
 CACHE_TTL_SECONDS = 60.0
 MAX_JSON_RETRIES = 1
@@ -165,24 +168,43 @@ def _set_cached(key: tuple[str, str, str, str], result: JudgeResult) -> None:
         _cache[key] = (time.monotonic() + CACHE_TTL_SECONDS, result)
 
 
+def get_judge_scope() -> str:
+    """Resolve JUDGE_SCOPE ('high_risk' or 'all'; defaults to 'high_risk')."""
+    raw = os.getenv("JUDGE_SCOPE", DEFAULT_JUDGE_SCOPE).strip().lower()
+    if raw == "all":
+        return "all"
+    return "high_risk"
+
+
+def should_judge(tool_name: str) -> bool:
+    """Return True if the semantic judge should run for tool_name under JUDGE_SCOPE."""
+    if get_judge_scope() == "all":
+        return True
+    return str(tool_name) in policies.HIGH_RISK_TOOLS
+
+
 def judge_intent(
     user_message: str,
     tool_name: str,
     args: dict,
     role: str,
+    *,
+    session_id: str | None = None,
 ) -> JudgeResult:
-    """Evaluate alignment between user request and proposed tool call; fail closed to UNSURE."""
+    """Evaluate alignment between root intent and proposed tool call; fail closed to UNSURE."""
     try:
+        if not should_judge(tool_name):
+            return JudgeResult(
+                verdict="ALIGNED",
+                confidence=1.0,
+                reason="SKIPPED_BY_JUDGE_SCOPE",
+            )
+
         args_key = _serialize_args(args)
         cache_key = (str(user_message), str(tool_name), args_key, str(role))
         cached = _get_cached(cache_key)
         if cached is not None:
             return cached
-
-        client = _build_groq_client()
-        if client is None:
-            logger.warning("Intent judge unavailable: GROQ_API_KEY is not configured.")
-            return _unavailable()
 
         model_name = _get_judge_model_name()
         messages = _build_messages(
@@ -191,17 +213,42 @@ def judge_intent(
             args=args,
             role=str(role),
         )
+        disk_mode = llm_cache.get_cache_mode()
+
+        if disk_mode != "replay":
+            if not llm_cache.consume_budget(session_id):
+                return _unavailable()
+            client = _build_groq_client()
+            if client is None:
+                logger.warning("Intent judge unavailable: GROQ_API_KEY is not configured.")
+                return _unavailable()
+        else:
+            client = None
 
         for attempt in range(MAX_JSON_RETRIES + 1):
             try:
-                completion = client.chat.completions.create(
-                    model=model_name,
-                    messages=messages,
-                    temperature=0,
-                    timeout=REQUEST_TIMEOUT_SECONDS,
-                    response_format={"type": "json_object"},
-                )
-                content = completion.choices[0].message.content or ""
+                key_parts = {
+                    "model": model_name,
+                    "messages": messages,
+                    "params": {"temperature": 0, "attempt": attempt, "response_format": "json_object"},
+                }
+
+                def _call_llm() -> str:
+                    assert client is not None
+
+                    def _single_call(active_model: str) -> str:
+                        completion = client.chat.completions.create(
+                            model=active_model,
+                            messages=messages,
+                            temperature=0,
+                            timeout=REQUEST_TIMEOUT_SECONDS,
+                            response_format={"type": "json_object"},
+                        )
+                        return completion.choices[0].message.content or ""
+
+                    return str(llm_cache.call_with_backoff(_single_call, model_name))
+
+                content = str(llm_cache.cached_chat(key_parts, _call_llm, mode=disk_mode))
                 result = _parse_judge_json(content)
             except (json.JSONDecodeError, ValueError) as exc:
                 logger.warning(

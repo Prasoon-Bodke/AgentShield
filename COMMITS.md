@@ -1998,3 +1998,47 @@ Brings Section 9 (Repo hygiene) of `scripts/preflight.py` to 4/4 PASS with zero 
 
 **Pending Work / Next Steps**
 - None.
+
+
+---
+
+### Commit #040 – docs(rp2): audit repo against Prompt 0 v2 and prepare config
+
+- **Commit Hash:** `791a0cde2298a2e9fb3f0272b0c268109cdfab90a0b717f782407865639f234b` (`791a0cd`)
+- **Commit Message:** `docs(rp2): audit repo against Prompt 0 v2 and prepare config`
+- **Date:** `2026-12-28 15:34:06 +0530`
+- **Author:** Bhumika Kulkarni `<YOUR_GITHUB_EMAIL>`
+- **Objective:** Audit the AgentShield repository against Prompt 0 v2 contracts without modifying application code, and prepare RP-2 tracking, ownership, and environment variable templates.
+
+**Detailed Implementation Summary**
+- Created `GAP_REPORT.md` documenting:
+  - Local verification baseline (missing `.venv` / packages, `preflight.py --skip-ai --skip-pytest` failure on `groq`, runnable mock-based subset `62 passed, 8 failed`).
+  - Differences from Prompt 0 v2's Current State description (including `customers_admin`/`agent_admin_readonly`, 399 collected tests vs. ~358, `db/seed.sql` 10 customers / 4 secrets vs. `README.md`, `COMMITS.md` header count, `PROMPT_GUARD_MODEL`, `JUDGE_MODEL_NAME` default mismatch, `DEFAULT_MAX_ROWS` vs. `MAX_SQL_LIMIT`, missing RP-2 packages and DB objects).
+  - Row-by-row contract gap table covering Contracts v2 sections 1–7, UI, evaluation/scripts, and deployment.
+  - List of existing tests expected to change across taint scoping, judge scoping, Bearer auth / role-from-token, quarantine summaries vs. raw document text, audit hash chaining / `documents` schema, Groq Prompt Guard -> ONNX, `UNION` SQL validation, admin tool count expansion, dataset counts, and `test_smoke.py`.
+- Created `CHANGELOG_RP2.md` with a checklist for Prompt 0 v2 and tracks `1.1`–`4.7` (titles marked TBD from the external team plan doc, which was not present in the repo or prompt).
+- Updated `OWNERS.md` to add new RP-2 contract files (`app/ingress.py`, `app/quarantine.py`, `app/egress_dlp.py`, `app/llm_cache.py`, `app/shield_config.py`, `app/sandbox_exec.py`, `GAP_REPORT.md`, `CHANGELOG_RP2.md`) and noted that section 3 of the external plan was absent.
+- Updated `.env.example` with all 16 new RP-2 env var placeholders (25 total vars matching Prompt 0 v2) plus a comment noting v1 `PROMPT_GUARD_MODEL`. `.env` was not present and was not created or touched.
+
+**Files Created/Modified/Deleted**
+- Created: `GAP_REPORT.md`, `CHANGELOG_RP2.md`
+- Modified: `OWNERS.md`, `.env.example`
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `4 files changed, 243 insertions(+), 5 deletions(-)`.
+- Modules/classes/functions affected: None (documentation and `.env.example` only; zero application code changed).
+- Technologies/dependencies involved: Markdown, Git, dotenv template.
+
+**Testing & Results**
+- `python -m pytest -q --tb=short`: interrupted during collection (`70 tests collected, 7 errors in 1.62s`) due to missing `.venv` (`groq`, `gradio`, `sqlglot` not installed in system Python 3.14).
+- `python -m pytest tests/test_db.py tests/test_scripts.py tests/test_smoke.py -v --tb=short`: `62 passed, 8 failed, 0 skipped in 0.63s` (all 8 failures caused by missing `groq`/`psycopg`).
+- `python scripts/preflight.py --skip-ai --skip-pytest`: exited with code 1 (`ModuleNotFoundError: No module named 'groq'` at line 1975). No live Groq or Supabase calls were made.
+
+**Development Impact**
+- Establishes an accurate baseline of RP-2 contract gaps, tests impacted by breaking changes, ownership updates, and `.env.example` configuration before parallel member work begins.
+
+**Pending Work / Next Steps**
+- Create/activate `.venv` and install `requirements.txt` (and confirm download sizes before installing RP-2 heavy ML dependencies).
+- Populate exact titles for prompts `1.1`–`4.7` in `CHANGELOG_RP2.md` and reconcile `OWNERS.md` against section 3 of the team plan doc.
+- Proceed with Member 1–4 RP-2 implementation branches; keep `origin/member*` remote divergence in mind before pushing.

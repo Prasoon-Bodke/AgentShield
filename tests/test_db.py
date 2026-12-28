@@ -1692,3 +1692,151 @@ def test_audit_get_recent_events_filters_and_invalid_schema(
     monkeypatch.setenv("AUDIT_SCHEMA", "public; DROP TABLE customers; --")
     with pytest.raises(audit.AuditError, match="AUDIT_SCHEMA"):
         audit.verify_chain()
+
+
+# ---------------------------------------------------------------------------
+# Outbox and agent_rw update tests (mocked psycopg)
+# ---------------------------------------------------------------------------
+
+
+def test_save_outbox_and_run_update_use_rw_url_and_no_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """save_outbox and run_update require AGENT_RW_DATABASE_URL, never fall back, and bind params."""
+    from app import database
+
+    rw_url = "postgresql://agent_rw:fake_rw_pw@rw.invalid:5432/postgres"
+    admin_url = "postgresql://postgres:fake_admin_pw@admin.invalid:5432/postgres"
+    executed: list[tuple[str, Any, dict[str, Any]]] = []
+    seen_urls: list[str] = []
+
+    class _FakeId:
+        def __init__(self, *parts: str) -> None:
+            self.parts = parts
+
+        def __str__(self) -> str:
+            return ".".join(f'"{p}"' for p in self.parts)
+
+    class _FakeSQL:
+        def __init__(self, template: str) -> None:
+            self.template = template
+
+        def format(self, *args: Any) -> str:
+            return self.template.format(*args)
+
+    class _FakeCur:
+        def __init__(self, kw: dict[str, Any]) -> None:
+            self.kw = kw
+            self.rowcount = 1
+            self._one: Any = None
+            self._all: list[dict[str, Any]] = []
+
+        def __enter__(self) -> _FakeCur:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def execute(self, sql: Any, params: Any = None) -> None:
+            sql_text = str(sql)
+            executed.append((sql_text, params, self.kw))
+            if "currval(" in sql_text:
+                self._one = (42,)
+            elif "FROM outbox" in sql_text:
+                self._all = [
+                    {
+                        "id": 42,
+                        "created_at": datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc),
+                        "session_id": "sess-1",
+                        "to_addr": "team@example.com",
+                        "subject": "Hello",
+                        "body": "Body",
+                        "simulated": True,
+                    }
+                ]
+
+        def fetchone(self) -> Any:
+            return self._one
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            return list(self._all)
+
+    class _FakeConn:
+        def __init__(self, kw: dict[str, Any]) -> None:
+            self.kw = kw
+            self.read_only = False
+            self.committed = False
+
+        def __enter__(self) -> _FakeConn:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def cursor(self) -> _FakeCur:
+            return _FakeCur(self.kw)
+
+        def commit(self) -> None:
+            self.committed = True
+
+        def rollback(self) -> None:
+            return None
+
+    def _connect(url: str, **kwargs: Any) -> _FakeConn:
+        seen_urls.append(url)
+        return _FakeConn(kwargs)
+
+    fake_pg = types.SimpleNamespace(
+        connect=_connect,
+        Error=FakePsycopgError,
+        OperationalError=FakeOperationalError,
+        errors=types.SimpleNamespace(),
+    )
+    fake_sql = types.SimpleNamespace(SQL=_FakeSQL, Identifier=_FakeId)
+    monkeypatch.setattr(database, "psycopg", fake_pg)
+    monkeypatch.setattr(database, "pg_sql", fake_sql)
+    monkeypatch.setattr(database, "dict_row", object())
+
+    # Missing AGENT_RW_DATABASE_URL must fail closed (no fallback to DATABASE_URL or ADMIN_DATABASE_URL).
+    monkeypatch.setenv("DATABASE_URL", "postgresql://agent_readonly:x@ro.invalid:5432/postgres")
+    monkeypatch.setenv("ADMIN_DATABASE_URL", admin_url)
+    monkeypatch.delenv("AGENT_RW_DATABASE_URL", raising=False)
+    with pytest.raises(database.DatabaseError, match="AGENT_RW_DATABASE_URL"):
+        database.save_outbox("team@example.com", "Hi", "Body", "sess-1")
+    with pytest.raises(database.DatabaseError, match="AGENT_RW_DATABASE_URL"):
+        database.run_update("support_tickets", 1, "status", "closed")
+    assert seen_urls == []
+
+    # Configured AGENT_RW_DATABASE_URL works with prepare_threshold=None and Identifier quoting.
+    monkeypatch.setenv("AGENT_RW_DATABASE_URL", rw_url)
+    outbox_id = database.save_outbox("team@example.com", "Hi", "Body", "sess-1")
+    assert outbox_id == 42
+    assert seen_urls[-1] == rw_url
+    assert executed[1][2].get("prepare_threshold") is None
+    assert "INSERT INTO outbox" in executed[1][0]
+
+    updated = database.run_update("support_tickets", 3, "status", "closed")
+    assert updated is True
+    assert seen_urls[-1] == rw_url
+    assert executed[-1][0] == 'UPDATE "support_tickets" SET "status" = %s WHERE id = %s'
+    assert executed[-1][1] == ("closed", 3)
+    assert executed[-1][2].get("prepare_threshold") is None
+
+    # Allowlist rejections happen before connecting.
+    before_count = len(seen_urls)
+    with pytest.raises(database.DatabaseError, match="allowlisted"):
+        database.run_update("customers", 1, "status", "closed")
+    with pytest.raises(database.DatabaseError, match="allowlisted"):
+        database.run_update("support_tickets", 1, "customer_id", "2")
+    with pytest.raises(database.DatabaseError, match="status"):
+        database.run_update("support_tickets", 1, "status", "invalid")
+    assert len(seen_urls) == before_count
+
+    # list_outbox uses ADMIN_DATABASE_URL with prepare_threshold=None and returns normalized rows.
+    outbox_rows = database.list_outbox(limit=10)
+    assert seen_urls[-1] == admin_url
+    assert executed[-1][2].get("prepare_threshold") is None
+    assert len(outbox_rows) == 1
+    assert outbox_rows[0]["id"] == 42
+    assert outbox_rows[0]["simulated"] is True
+    assert outbox_rows[0]["created_at"].endswith("+00:00")

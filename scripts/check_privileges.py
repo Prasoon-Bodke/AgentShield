@@ -97,6 +97,7 @@ IDENTITY_SEQUENCE_TARGETS: tuple[tuple[str, str], ...] = (
     ("public.customers", "id"),
     ("public.secrets", "id"),
 )
+AUDIT_SEQUENCE_TARGET: tuple[str, str] = ("public.security_events", "seq")
 
 
 class PrivilegeCheckError(Exception):
@@ -305,6 +306,30 @@ def _check_sequence_privileges(cur: Any, role_name: str) -> list[CheckResult]:
     return results
 
 
+def _check_audit_append_only_privileges(cur: Any) -> list[CheckResult]:
+    """Explicitly confirm agent_writer cannot UPDATE, DELETE, or TRUNCATE security_events."""
+    cur.execute("SELECT to_regclass(%s) AS reg", ("public.security_events",))
+    exists_row = cur.fetchone()
+    if exists_row is None or exists_row["reg"] is None:
+        return [CheckResult("object:public.security_events:exists", False, "table does not exist")]
+
+    results: list[CheckResult] = []
+    for priv in ("UPDATE", "DELETE", "TRUNCATE"):
+        cur.execute(
+            "SELECT has_table_privilege(%s, %s, %s) AS allowed",
+            ("agent_writer", "public.security_events", priv),
+        )
+        actual = bool(cur.fetchone()["allowed"])
+        results.append(
+            CheckResult(
+                f"audit_immutable:agent_writer:public.security_events:{priv}",
+                actual is False,
+                f"expected=False, actual={actual}",
+            )
+        )
+    return results
+
+
 def run_privilege_checks(database_url: str | None = None) -> list[CheckResult]:
     """Inspect PostgreSQL catalogs read-only and verify all least-privilege checks."""
     if psycopg is None:
@@ -340,6 +365,7 @@ def run_privilege_checks(database_url: str | None = None) -> list[CheckResult]:
                             )
                         if role_name == "agent_writer":
                             results.extend(_check_approvals_column_updates(cur))
+                            results.extend(_check_audit_append_only_privileges(cur))
                         results.extend(_check_sequence_privileges(cur, role_name))
             finally:
                 try:
@@ -373,6 +399,9 @@ ROLE_PROBE_SQL: tuple[tuple[str, str], ...] = (
         "VALUES ('privcheck-' || md5(random()::text), NOW(), 'test-privcheck', 'check', "
         "'query_db', 'privcheck', 'BLOCK', 'POLICY', 'PRIVCHECK', FALSE, NULL, 0.0, NULL, NULL)",
     ),
+    ("update audit", "UPDATE public.security_events SET reason = 'TAMPER' WHERE FALSE"),
+    ("delete audit", "DELETE FROM public.security_events WHERE FALSE"),
+    ("truncate audit", "TRUNCATE TABLE public.security_events"),
 )
 
 

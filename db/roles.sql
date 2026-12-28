@@ -165,7 +165,26 @@ GRANT SELECT ON TABLE customers_safe, customers_admin TO agent_admin_readonly;
 
 -- Minimal grants for agent_writer (app/audit.py, app/approvals.py, app/documents.py).
 GRANT USAGE ON SCHEMA public TO agent_writer;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE security_events FROM agent_writer;
 GRANT INSERT, SELECT ON TABLE security_events TO agent_writer;
 GRANT INSERT, SELECT ON TABLE approvals TO agent_writer;
 GRANT UPDATE (status, decided_by, decided_at) ON TABLE approvals TO agent_writer;
 GRANT INSERT, SELECT ON TABLE documents TO agent_writer;
+
+-- Grant sequence usage for security_events.seq (BIGSERIAL) to agent_writer only.
+DO $$
+DECLARE
+    seq_name TEXT;
+BEGIN
+    seq_name := pg_get_serial_sequence('public.security_events', 'seq');
+    IF seq_name IS NOT NULL THEN
+        EXECUTE format(
+            'REVOKE ALL ON SEQUENCE %s FROM PUBLIC, agent_readonly, agent_admin_readonly',
+            seq_name
+        );
+        EXECUTE format(
+            'GRANT USAGE, SELECT ON SEQUENCE %s TO agent_writer',
+            seq_name
+        );
+    END IF;
+END $$;

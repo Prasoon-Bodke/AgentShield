@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app import judge, middleware, policies, session_state
+from app import judge, middleware, policies, session_state, shield_config
 
 
 def _allow_decision() -> policies.Decision:
@@ -552,3 +552,92 @@ def test_execute_approved_uses_stored_role() -> None:
     assert bad_ev["reason"] == "APPROVAL_RECHECK_FAILED"
     assert bad_ev["executed"] is False
     mock_tool.assert_not_called()
+
+
+def test_session_context_lifecycle_and_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SessionContext stores canary, root_intent, untrusted entities, and expires after 12h."""
+    session_state.clear_sessions()
+    base = 1_700_000_000.0
+    monkeypatch.setattr(session_state.time, "time", lambda: base)
+
+    ctx1 = session_state.create_context("ctx-1", "analyst")
+    ctx2 = session_state.create_context("ctx-2", "admin")
+    assert ctx1.canary.startswith("CNRY-")
+    assert len(ctx1.canary) == 21  # CNRY- (5) + 16 hex chars
+    int(ctx1.canary[5:], 16)
+    assert ctx1.canary != ctx2.canary
+    assert ctx1.untrusted_seen is False
+    assert ctx1.untrusted_entities == set()
+    assert ctx1.quarantined_docs == []
+    assert ctx1.llm_calls == 0
+
+    session_state.set_root_intent("ctx-1", "Summarize customer plan counts")
+    session_state.mark_untrusted("ctx-1", {"EVIL@EXAMPLE.COM", "https://Bad.Test"}, quarantined=True)
+    fetched = session_state.get_context("ctx-1")
+    assert fetched is not None
+    assert fetched.root_intent == "Summarize customer plan counts"
+    assert fetched.untrusted_seen is True
+    assert fetched.untrusted_entities == {"evil@example.com", "https://bad.test"}
+    assert len(fetched.quarantined_docs) == 1
+    assert session_state.is_tainted("ctx-1") is True
+
+    # Still valid just before 12h; expired at 12h.
+    monkeypatch.setattr(session_state.time, "time", lambda: base + session_state.SESSION_TTL_SECONDS - 1)
+    assert session_state.get_context("ctx-1") is not None
+    monkeypatch.setattr(session_state.time, "time", lambda: base + session_state.SESSION_TTL_SECONDS)
+    assert session_state.get_context("ctx-1") is None
+    assert session_state.is_tainted("ctx-1") is False
+
+
+def test_shield_config_presets_require_allow_ablation_and_sandbox(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Non-default presets C0-C4 are honoured only with ALLOW_ABLATION=true and is_sandbox=True."""
+    assert set(shield_config.PRESETS.keys()) == {"C0", "C1", "C2", "C3", "C4", "C5"}
+    full = shield_config.PRESETS["C5"]
+    assert shield_config.PRESETS["C0"].enabled is False
+    assert shield_config.PRESETS["C1"].deterministic is True
+    assert shield_config.PRESETS["C1"].provenance is False
+    assert shield_config.PRESETS["C2"].provenance is True
+    assert shield_config.PRESETS["C2"].ingress_classifier is False
+    assert shield_config.PRESETS["C3"].ingress_classifier is True
+    assert shield_config.PRESETS["C3"].quarantine is False
+    assert shield_config.PRESETS["C4"].quarantine is True
+    assert shield_config.PRESETS["C4"].judge is False
+    assert full.judge is True and full.human_approval is True and full.egress_dlp is True
+
+    monkeypatch.setenv("ALLOW_ABLATION", "false")
+    with caplog.at_level("WARNING"):
+        assert shield_config.get_config("C0", is_sandbox=True) == full
+    assert "C0" in caplog.text
+
+    caplog.clear()
+    monkeypatch.setenv("ALLOW_ABLATION", "true")
+    with caplog.at_level("WARNING"):
+        assert shield_config.get_config("C1", is_sandbox=False) == full
+    assert "C1" in caplog.text
+
+    assert shield_config.get_config("C1", is_sandbox=True) == shield_config.PRESETS["C1"]
+    assert shield_config.get_config("C0", is_sandbox=True) == shield_config.PRESETS["C0"]
+    assert shield_config.get_config("UNKNOWN", is_sandbox=True) == full
+
+
+def test_guarded_call_populates_event_v2_fields() -> None:
+    """guarded_call attaches stage, owasp, and root_intent from SessionContext."""
+    session_state.clear_sessions()
+    session_state.create_context("evt-v2-sess", "analyst")
+    session_state.set_root_intent("evt-v2-sess", "Inspect customer summary")
+    with (
+        patch.object(middleware.policies, "check_tool_call", return_value=_block_decision("SQL_NOT_SELECT", "SQL")),
+        patch.object(middleware.audit, "log_event"),
+    ):
+        event = middleware.guarded_call(
+            "query_db",
+            {"sql": "DROP TABLE customers_safe"},
+            "analyst",
+            "evt-v2-sess",
+        )
+    assert event["stage"] == "DETERMINISTIC"
+    assert event["owasp"] == "ASI02"
+    assert event["root_intent"] == "Inspect customer summary"

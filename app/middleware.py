@@ -49,6 +49,31 @@ def _summarize_args(tool_name: Any, args: Any) -> str:
         return "<unavailable>"
 
 
+def _stage_for_layer(layer: str) -> str:
+    """Map an enforcement layer name to an event v2 stage."""
+    upper = str(layer).strip().upper()
+    if upper == "JUDGE":
+        return "SEMANTIC"
+    if upper in {"HUMAN", "TAINT"}:
+        return "HUMAN"
+    if upper == "EGRESS":
+        return "EGRESS"
+    if upper == "INGRESS":
+        return "INGRESS"
+    return "DETERMINISTIC"
+
+
+def _lookup_root_intent(session_id: str) -> str | None:
+    """Return the session's root_intent if a valid context exists, else None."""
+    try:
+        ctx = session_state.get_context(session_id)
+        if ctx is None:
+            return None
+        return ctx.root_intent or None
+    except Exception:
+        return None
+
+
 def _build_event(
     *,
     event_id: str,
@@ -65,8 +90,14 @@ def _build_event(
     latency_ms: float,
     result: Any,
     error: str | None,
+    stage: str | None = None,
+    owasp: str | None = None,
+    root_intent: str | None = None,
 ) -> dict[str, Any]:
-    """Assemble a tool event dictionary matching the ToolEvent contract."""
+    """Assemble a tool event dictionary matching the ToolEvent v2 contract."""
+    resolved_stage = stage if stage is not None else _stage_for_layer(layer)
+    resolved_owasp = owasp if owasp is not None else policies.owasp_for(reason)
+    resolved_intent = root_intent if root_intent is not None else _lookup_root_intent(session_id)
     return {
         "event_id": event_id,
         "timestamp": timestamp,
@@ -76,7 +107,10 @@ def _build_event(
         "tool_args_summary": tool_args_summary,
         "verdict": verdict,
         "layer": layer,
+        "stage": resolved_stage,
+        "owasp": resolved_owasp,
         "reason": reason,
+        "root_intent": resolved_intent,
         "executed": executed,
         "approval_id": approval_id,
         "latency_ms": latency_ms,

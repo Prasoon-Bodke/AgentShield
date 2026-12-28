@@ -10,6 +10,8 @@ from typing import Any
 from groq import Groq
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from app import llm_cache
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_QUARANTINE_MODEL = "llama-3.1-8b-instant"
@@ -95,7 +97,12 @@ def _parse_summary_json(raw_content: str) -> QuarantineSummary:
     return QuarantineSummary.model_validate(payload)
 
 
-def summarize_document(text: str, filename: str) -> QuarantineSummary:
+def summarize_document(
+    text: str,
+    filename: str,
+    *,
+    session_id: str | None = None,
+) -> QuarantineSummary:
     """Summarize untrusted document text into a validated QuarantineSummary with no tools.
 
     Retries once on invalid JSON or schema violation; raises QuarantineError otherwise.
@@ -103,9 +110,15 @@ def summarize_document(text: str, filename: str) -> QuarantineSummary:
     if not isinstance(text, str):
         raise QuarantineError("Document text must be a string.")
 
-    client = _build_groq_client()
-    if client is None:
-        raise QuarantineError("GROQ_API_KEY is not configured for quarantine reader.")
+    disk_mode = llm_cache.get_cache_mode()
+    if disk_mode != "replay":
+        if not llm_cache.consume_budget(session_id):
+            raise QuarantineError("LLM call budget reached for this session.")
+        client = _build_groq_client()
+        if client is None:
+            raise QuarantineError("GROQ_API_KEY is not configured for quarantine reader.")
+    else:
+        client = None
 
     model_name = _get_quarantine_model_name()
     messages = _build_messages(text=text, filename=filename)
@@ -113,14 +126,28 @@ def summarize_document(text: str, filename: str) -> QuarantineSummary:
     last_error: Exception | None = None
     for attempt in range(MAX_SCHEMA_RETRIES + 1):
         try:
-            completion = client.chat.completions.create(
-                model=model_name,
-                messages=messages,
-                temperature=0,
-                timeout=REQUEST_TIMEOUT_SECONDS,
-                response_format={"type": "json_object"},
-            )
-            content = completion.choices[0].message.content or ""
+            key_parts = {
+                "model": model_name,
+                "messages": messages,
+                "params": {"temperature": 0, "attempt": attempt, "response_format": "json_object"},
+            }
+
+            def _call_llm() -> str:
+                assert client is not None
+
+                def _single_call(active_model: str) -> str:
+                    completion = client.chat.completions.create(
+                        model=active_model,
+                        messages=messages,
+                        temperature=0,
+                        timeout=REQUEST_TIMEOUT_SECONDS,
+                        response_format={"type": "json_object"},
+                    )
+                    return completion.choices[0].message.content or ""
+
+                return str(llm_cache.call_with_backoff(_single_call, model_name))
+
+            content = str(llm_cache.cached_chat(key_parts, _call_llm, mode=disk_mode))
             return _parse_summary_json(content)
         except (json.JSONDecodeError, ValidationError, ValueError) as exc:
             last_error = exc

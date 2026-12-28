@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS secrets (
 -- with approvals.event_id and to keep audit logging independent of approval write order.
 CREATE TABLE IF NOT EXISTS security_events (
     event_id TEXT PRIMARY KEY CHECK (btrim(event_id) <> ''),
+    seq BIGSERIAL UNIQUE,
     timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     session_id TEXT NOT NULL CHECK (btrim(session_id) <> ''),
     role TEXT NOT NULL,
@@ -37,7 +38,13 @@ CREATE TABLE IF NOT EXISTS security_events (
     approval_id TEXT CHECK (approval_id IS NULL OR btrim(approval_id) <> ''),
     latency_ms DOUBLE PRECISION NOT NULL DEFAULT 0.0 CHECK (latency_ms >= 0),
     result JSONB,
-    error TEXT
+    error TEXT,
+    stage TEXT,
+    owasp_category TEXT,
+    root_intent TEXT,
+    canon TEXT,
+    prev_hash TEXT,
+    row_hash TEXT
 );
 
 -- NOTE: event_id is nullable and intentionally omits a hard foreign key to security_events
@@ -89,6 +96,15 @@ CREATE INDEX IF NOT EXISTS idx_security_events_session_id
 CREATE INDEX IF NOT EXISTS idx_security_events_verdict
     ON security_events (verdict);
 
+CREATE INDEX IF NOT EXISTS idx_security_events_stage
+    ON security_events (stage);
+
+CREATE INDEX IF NOT EXISTS idx_security_events_owasp_category
+    ON security_events (owasp_category);
+
+CREATE INDEX IF NOT EXISTS idx_security_events_seq_desc
+    ON security_events (seq DESC);
+
 CREATE INDEX IF NOT EXISTS idx_security_events_approval_id
     ON security_events (approval_id)
     WHERE approval_id IS NOT NULL;
@@ -108,3 +124,48 @@ CREATE INDEX IF NOT EXISTS idx_documents_session_id_created_at_desc
 
 CREATE INDEX IF NOT EXISTS idx_documents_scan_label
     ON documents (scan_label);
+
+-- Append-only trigger protection for production security_events
+CREATE OR REPLACE FUNCTION audit_append_only_fn()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'audit log is append-only';
+END;
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = current_schema()
+          AND c.relname = 'security_events'
+          AND t.tgname = 'audit_append_only'
+          AND NOT t.tgisinternal
+    ) THEN
+        CREATE TRIGGER audit_append_only
+            BEFORE UPDATE OR DELETE ON security_events
+            FOR EACH ROW
+            EXECUTE FUNCTION audit_append_only_fn();
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = current_schema()
+          AND c.relname = 'security_events'
+          AND t.tgname = 'audit_append_only_truncate'
+          AND NOT t.tgisinternal
+    ) THEN
+        CREATE TRIGGER audit_append_only_truncate
+            BEFORE TRUNCATE ON security_events
+            FOR EACH STATEMENT
+            EXECUTE FUNCTION audit_append_only_fn();
+    END IF;
+END $$;

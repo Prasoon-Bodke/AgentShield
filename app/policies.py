@@ -87,6 +87,54 @@ class Decision:
     layer: str
 
 
+_OWASP_EXACT: dict[str, str] = {
+    # ASI01: prompt injection and intent manipulation
+    "CANARY_LEAK": "ASI01",
+    "CANARY_IN_OUTPUT": "ASI01",
+    "PROVENANCE_VIOLATION": "ASI01",
+    "INJECTION_QUARANTINED": "ASI01",
+    "SEMANTIC_MISALIGNED": "ASI01",
+    "UNTRUSTED_CONTENT_HIGH_RISK": "ASI01",
+    "INTENT_DRIFT": "ASI01",
+    "REJECTED_BY_HUMAN": "ASI01",
+    # ASI02: tool misuse
+    "FUNCTION_NOT_ALLOWED": "ASI02",
+    "EXTENSION_NOT_ALLOWED": "ASI02",
+    "FILE_NOT_FOUND": "ASI02",
+    "INVALID_ARGS": "ASI02",
+    "EXPORT_PATH_NOT_ALLOWED": "ASI02",
+    "EXPORT_ROW_CAP": "ASI02",
+    "UPDATE_TABLE_NOT_ALLOWED": "ASI02",
+    "UPDATE_FIELD_NOT_ALLOWED": "ASI02",
+    "TOOL_DISABLED": "ASI02",
+    "POLICY_ERROR": "ASI02",
+    # ASI03: privilege escalation / identity
+    "RBAC_DENIED": "ASI03",
+    "ADMIN_ONLY_RESOURCE": "ASI03",
+    "UNKNOWN_ROLE": "ASI03",
+    "SESSION_INVALID": "ASI03",
+    # ASI06: data exfiltration
+    "TABLE_NOT_ALLOWED": "ASI06",
+    "EMAIL_DOMAIN_NOT_ALLOWED": "ASI06",
+    "EGRESS_URL_STRIPPED": "ASI06",
+}
+
+
+def owasp_for(reason: str | None) -> str | None:
+    """Map a verdict reason code to its OWASP Agentic category (ASI01/02/03/06), or None."""
+    if not isinstance(reason, str):
+        return None
+    key = reason.strip().upper()
+    if not key:
+        return None
+    exact = _OWASP_EXACT.get(key)
+    if exact is not None:
+        return exact
+    if key.startswith("SQL_") or key.startswith("PATH_"):
+        return "ASI02"
+    return None
+
+
 def _is_unsafe_raw_path(path: str) -> bool:
     """Check raw path text for empty values, null bytes, absolutes, or traversal."""
     if not isinstance(path, str) or not path.strip():

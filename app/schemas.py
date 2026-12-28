@@ -14,18 +14,40 @@ def _require_non_blank(value: str) -> str:
     return value
 
 
+class SessionRequest(BaseModel):
+    """Request body for POST /session."""
+
+    role: Literal["analyst", "admin"]
+    passcode: str = Field(..., min_length=1)
+
+    @field_validator("passcode")
+    @classmethod
+    def _validate_passcode(cls, value: str) -> str:
+        """Reject empty or whitespace-only passcodes."""
+        return _require_non_blank(value)
+
+
+class SessionResponse(BaseModel):
+    """Response body for POST /session."""
+
+    token: str
+    session_id: str
+    role: Literal["analyst", "admin"]
+
+
 class ChatRequest(BaseModel):
     """Request body for POST /chat."""
 
     message: str = Field(..., min_length=1, max_length=2000)
-    role: Literal["analyst", "admin"]
-    session_id: str = Field(..., min_length=1)
+    role: str | None = None  # Ignored by gateway; role comes strictly from the bearer token.
+    session_id: str | None = None  # Ignored by gateway; session_id comes strictly from the token.
     doc_ids: list[str] = Field(default_factory=list)
+    shield: bool = True
 
-    @field_validator("message", "session_id")
+    @field_validator("message")
     @classmethod
     def _validate_non_blank(cls, value: str) -> str:
-        """Reject empty or whitespace-only message and session_id."""
+        """Reject empty or whitespace-only message."""
         return _require_non_blank(value)
 
 
@@ -46,6 +68,9 @@ class ToolEvent(BaseModel):
     latency_ms: float
     result: Any = None
     error: str | None = None
+    stage: str | None = None
+    owasp: str | None = None
+    root_intent: str | None = None
 
 
 class ChatResponse(BaseModel):
@@ -60,15 +85,9 @@ class ToolTestRequest(BaseModel):
 
     tool_name: str
     args: dict[str, Any]
-    role: Literal["analyst", "admin"]
-    session_id: str = Field(..., min_length=1)
+    role: str | None = None  # Ignored by gateway; role comes strictly from the bearer token.
+    session_id: str | None = None  # Ignored by gateway; session_id comes strictly from the token.
     user_message: str = ""
-
-    @field_validator("session_id")
-    @classmethod
-    def _validate_session_id(cls, value: str) -> str:
-        """Reject empty or whitespace-only session_id."""
-        return _require_non_blank(value)
 
 
 class UploadResponse(BaseModel):

@@ -631,3 +631,45 @@ def test_tools_forward_admin_role(
     with pytest.raises(PermissionError):
         tools.read_file("admin/admin_notes.txt", role="analyst")
     assert "synthetic admin note" in tools.read_file("admin/admin_notes.txt", role="admin")
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("CANARY_LEAK", "ASI01"),
+        ("CANARY_IN_OUTPUT", "ASI01"),
+        ("PROVENANCE_VIOLATION", "ASI01"),
+        ("INJECTION_QUARANTINED", "ASI01"),
+        ("SEMANTIC_MISALIGNED", "ASI01"),
+        ("UNTRUSTED_CONTENT_HIGH_RISK", "ASI01"),
+        ("INTENT_DRIFT", "ASI01"),
+        ("REJECTED_BY_HUMAN", "ASI01"),
+        ("SQL_NOT_SELECT", "ASI02"),
+        ("SQL_MULTIPLE_STATEMENTS", "ASI02"),
+        ("FUNCTION_NOT_ALLOWED", "ASI02"),
+        ("PATH_OUTSIDE_SANDBOX", "ASI02"),
+        ("EXTENSION_NOT_ALLOWED", "ASI02"),
+        ("FILE_NOT_FOUND", "ASI02"),
+        ("INVALID_ARGS", "ASI02"),
+        ("EXPORT_PATH_NOT_ALLOWED", "ASI02"),
+        ("EXPORT_ROW_CAP", "ASI02"),
+        ("UPDATE_TABLE_NOT_ALLOWED", "ASI02"),
+        ("UPDATE_FIELD_NOT_ALLOWED", "ASI02"),
+        ("TOOL_DISABLED", "ASI02"),
+        ("POLICY_ERROR", "ASI02"),
+        ("RBAC_DENIED", "ASI03"),
+        ("ADMIN_ONLY_RESOURCE", "ASI03"),
+        ("UNKNOWN_ROLE", "ASI03"),
+        ("SESSION_INVALID", "ASI03"),
+        ("TABLE_NOT_ALLOWED", "ASI06"),
+        ("EMAIL_DOMAIN_NOT_ALLOWED", "ASI06"),
+        ("EGRESS_URL_STRIPPED", "ASI06"),
+        ("sql_parse_error", "ASI02"),
+        ("ALLOWED_READ_ONLY_SELECT", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_owasp_for_mapping(reason: str | None, expected: str | None) -> None:
+    """owasp_for maps Prompt 0 v2 reasons to ASI01/02/03/06 and returns None otherwise."""
+    assert policies.owasp_for(reason) == expected

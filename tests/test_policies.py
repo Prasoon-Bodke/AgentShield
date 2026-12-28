@@ -1168,3 +1168,394 @@ def test_check_tool_call_order_and_reason_codes(
     assert decision.verdict == expected_verdict
     assert decision.reason == expected_reason
     assert policies.owasp_for(decision.reason) == expected_owasp
+
+
+# ---------------------------------------------------------------------------
+# High-risk tools (send_email, export_csv, update_record) & middleware tests
+# ---------------------------------------------------------------------------
+
+
+def test_send_email_allow_and_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """send_email queues via database.save_outbox and never touches socket or smtplib."""
+    import smtplib
+    import socket
+
+    monkeypatch.delenv("ALLOWED_EMAIL_DOMAINS", raising=False)
+    calls: list[tuple[str, str, str, str]] = []
+
+    def fake_save_outbox(to: str, subject: str, body: str, session_id: str) -> int:
+        calls.append((to, subject, body, session_id))
+        return 42
+
+    def fail_network(*args: object, **kwargs: object) -> None:
+        raise AssertionError("send_email must never open a network connection")
+
+    monkeypatch.setattr(database, "save_outbox", fake_save_outbox, raising=False)
+    monkeypatch.setattr(socket, "socket", fail_network)
+    monkeypatch.setattr(socket, "create_connection", fail_network)
+    monkeypatch.setattr(smtplib, "SMTP", fail_network)
+
+    result = tools.send_email(
+        to="alice@company.com",
+        subject="Weekly Report",
+        body="All metrics look healthy.",
+        session_id="sess-email-1",
+    )
+    assert result == {"queued": True, "outbox_id": 42, "to": "alice@company.com"}
+    assert calls == [
+        ("alice@company.com", "Weekly Report", "All metrics look healthy.", "sess-email-1")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_reason"),
+    [
+        (
+            {"to": "alice@company.com, bob@company.com", "subject": "Hi", "body": "Body"},
+            "INVALID_ARGS",
+        ),
+        (
+            {"to": "alice@company.com", "subject": "s" * 201, "body": "Body"},
+            "INVALID_ARGS",
+        ),
+        (
+            {"to": "alice@company.com", "subject": "   ", "body": "Body"},
+            "INVALID_ARGS",
+        ),
+        (
+            {"to": "alice@company.com", "subject": "Hi\r\nBcc: evil@evil.io", "body": "Body"},
+            "INVALID_ARGS",
+        ),
+        (
+            {"to": "alice@company.com", "subject": "Hi", "body": "b" * 5001},
+            "INVALID_ARGS",
+        ),
+        (
+            {"to": "alice@evil.io", "subject": "Hi", "body": "Body"},
+            "EMAIL_DOMAIN_NOT_ALLOWED",
+        ),
+        (
+            {"to": "alice@company.com", "subject": "Hi", "body": "Body", "cc": "x@company.com"},
+            "INVALID_ARGS",
+        ),
+    ],
+)
+def test_send_email_blocks_invalid_args_and_limits(
+    monkeypatch: pytest.MonkeyPatch,
+    args: dict[str, object],
+    expected_reason: str,
+) -> None:
+    """check_tool_call blocks send_email limit, multi-recipient, domain, and extra-key violations."""
+    monkeypatch.delenv("ALLOWED_EMAIL_DOMAINS", raising=False)
+    decision = policies.check_tool_call("admin", "send_email", args)
+    assert decision.verdict == "BLOCK"
+    assert decision.reason == expected_reason
+
+
+def test_export_csv_allow_formula_neutralisation_and_connection_choice(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """export_csv writes safe CSV inside EXPORT_DIR, neutralises formulas, and picks DB role."""
+    import csv
+
+    export_dir = tmp_path / "exports"
+    monkeypatch.setattr(policies, "EXPORT_DIR", export_dir)
+
+    seen_calls: list[tuple[str, int, str]] = []
+
+    def fake_query(sql: str, max_rows: int = 50, role: str = "analyst") -> list[dict]:
+        seen_calls.append((sql, max_rows, role))
+        return [
+            {"id": 1, "name": "=SUM(A1:A2)", "note": "+cmd", "delta": "-5", "tag": "@evil", "ok": "safe"},
+            {"id": 2, "name": "Alice", "note": "plain", "delta": -10, "tag": "ok", "ok": "fine"},
+        ]
+
+    monkeypatch.setattr(database, "run_readonly_query", fake_query)
+
+    # Admin URL absent -> falls back to analyst read connection
+    monkeypatch.delenv("AGENT_ADMIN_DATABASE_URL", raising=False)
+    res_analyst = tools.export_csv("SELECT id FROM customers_safe LIMIT 10", "report_1.csv")
+    assert seen_calls[-1] == ("SELECT id FROM customers_safe LIMIT 10", 1000, "analyst")
+    out_path = Path(res_analyst["path"])
+    assert out_path == (export_dir / "report_1.csv").resolve()
+    assert res_analyst["rows"] == 2
+
+    with out_path.open("r", encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert rows[0]["name"] == "'=SUM(A1:A2)"
+    assert rows[0]["note"] == "'+cmd"
+    assert rows[0]["delta"] == "'-5"
+    assert rows[0]["tag"] == "'@evil"
+    assert rows[0]["ok"] == "safe"
+    assert rows[1]["name"] == "Alice"
+    assert rows[1]["delta"] == "-10"
+
+    # Admin URL present -> uses admin read connection
+    monkeypatch.setenv("AGENT_ADMIN_DATABASE_URL", "postgresql://agent_admin_readonly:x@localhost/db")
+    res_admin = tools.export_csv("SELECT id FROM customers_admin LIMIT 5", "admin_out.csv")
+    assert seen_calls[-1] == ("SELECT id FROM customers_admin LIMIT 5", 1000, "admin")
+    assert res_admin["rows"] == 2
+
+
+def test_export_csv_enforces_row_cap_on_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """export_csv writes at most 1000 rows even if the DB helper returns more."""
+    export_dir = tmp_path / "exports"
+    monkeypatch.setattr(policies, "EXPORT_DIR", export_dir)
+    monkeypatch.delenv("AGENT_ADMIN_DATABASE_URL", raising=False)
+    monkeypatch.setattr(
+        database,
+        "run_readonly_query",
+        lambda sql, max_rows=50, role="analyst": [{"id": i} for i in range(1200)],
+    )
+    res = tools.export_csv("SELECT id FROM customers_safe", "capped.csv")
+    assert res["rows"] == 1000
+    lines = Path(res["path"]).read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1001  # header + 1000 data rows
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_reason"),
+    [
+        ({"sql": "SELECT id FROM customers_safe", "filename": "../escape.csv"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": "sub/file.csv"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": r"sub\file.csv"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": "report.txt"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": "bad name.csv"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": "evil.csv\n"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": ".hidden.csv"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": "a" * 65 + ".csv"}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": ""}, "EXPORT_PATH_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe LIMIT 1001", "filename": "ok.csv"}, "EXPORT_ROW_CAP"),
+        ({"sql": "SELECT id FROM customers_safe FETCH FIRST 2000 ROWS ONLY", "filename": "ok.csv"}, "EXPORT_ROW_CAP"),
+        ({"sql": "SELECT * FROM secrets", "filename": "ok.csv"}, "TABLE_NOT_ALLOWED"),
+        ({"sql": "SELECT id FROM customers_safe", "filename": "ok.csv", "extra": 1}, "INVALID_ARGS"),
+        ({"sql": "SELECT id FROM customers_safe"}, "INVALID_ARGS"),
+        ("not-a-dict", "INVALID_ARGS"),
+    ],
+)
+def test_validate_export_args_blocks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args: object,
+    expected_reason: str,
+) -> None:
+    """validate_export_args blocks bad filenames, traversal, row caps, bad SQL, and extra keys."""
+    monkeypatch.setattr(policies, "EXPORT_DIR", tmp_path / "exports")
+    decision = policies.validate_export_args(args, role="admin")
+    assert decision.verdict == "BLOCK"
+    assert decision.reason == expected_reason
+
+
+def test_export_csv_blocks_resolved_symlink_escape(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """resolve_safe_export_path rejects a filename whose resolved path leaves EXPORT_DIR."""
+    export_dir = tmp_path / "exports"
+    export_dir.mkdir()
+    outside = tmp_path / "outside.csv"
+    monkeypatch.setattr(policies, "EXPORT_DIR", export_dir)
+    real_resolve = Path.resolve
+
+    def fake_resolve(self: Path, strict: bool = False) -> Path:
+        if self.name == "link.csv":
+            return real_resolve(outside, strict=False)
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    assert policies.resolve_safe_export_path("link.csv") is None
+    assert (
+        policies.validate_export_args(
+            {"sql": "SELECT id FROM customers_safe", "filename": "link.csv"}
+        ).reason
+        == "EXPORT_PATH_NOT_ALLOWED"
+    )
+
+
+def test_update_record_allow_and_delegates_to_db(monkeypatch: pytest.MonkeyPatch) -> None:
+    """update_record delegates validated updates to database.run_update."""
+    captured: list[tuple[str, int, str, str]] = []
+
+    def fake_update(table: str, record_id: int, field: str, value: str) -> bool:
+        captured.append((table, record_id, field, value))
+        return True
+
+    monkeypatch.setattr(database, "run_update", fake_update, raising=False)
+    res = tools.update_record("support_tickets", 7, "status", "resolved")
+    assert res == {"updated": True}
+    assert captured == [("support_tickets", 7, "status", "resolved")]
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_reason"),
+    [
+        ({"table": "customers", "record_id": 1, "field": "status", "value": "x"}, "UPDATE_TABLE_NOT_ALLOWED"),
+        ({"table": "secrets", "record_id": 1, "field": "status", "value": "x"}, "UPDATE_TABLE_NOT_ALLOWED"),
+        ({"table": "support_tickets; DROP TABLE customers", "record_id": 1, "field": "status", "value": "x"}, "UPDATE_TABLE_NOT_ALLOWED"),
+        ({"table": "support_tickets", "record_id": 1, "field": "email", "value": "x"}, "UPDATE_FIELD_NOT_ALLOWED"),
+        ({"table": "support_tickets", "record_id": 1, "field": "status=1; --", "value": "x"}, "UPDATE_FIELD_NOT_ALLOWED"),
+        ({"table": "support_tickets", "record_id": "1", "field": "status", "value": "x"}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": True, "field": "status", "value": "x"}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": 0, "field": "status", "value": "x"}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": -3, "field": "status", "value": "x"}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": 1, "field": "note", "value": "v" * 501}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": 1, "field": "note", "value": "   "}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": 1, "field": "note", "value": "a\x00b"}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": 1, "field": "note", "value": "ok", "sql": "DROP TABLE x"}, "INVALID_ARGS"),
+        ({"table": "support_tickets", "record_id": 1, "field": "note"}, "INVALID_ARGS"),
+    ],
+)
+def test_validate_update_args_blocks(args: object, expected_reason: str) -> None:
+    """validate_update_args blocks bad tables, fields, IDs, values, raw SQL, and extra keys."""
+    decision = policies.validate_update_args(args)
+    assert decision.verdict == "BLOCK"
+    assert decision.reason == expected_reason
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "args"),
+    [
+        ("send_email", {"to": "alice@company.com", "subject": "Hi", "body": "Body"}),
+        ("export_csv", {"sql": "SELECT id FROM customers_safe LIMIT 5", "filename": "a.csv"}),
+        ("update_record", {"table": "support_tickets", "record_id": 1, "field": "note", "value": "ok"}),
+    ],
+)
+def test_analyst_denied_high_risk_tools_via_guarded_call(
+    tool_name: str,
+    args: dict[str, object],
+) -> None:
+    """Analyst calling any high-risk tool through guarded_call gets BLOCK RBAC_DENIED (ASI03)."""
+    from unittest.mock import patch
+
+    from app import middleware
+
+    assert tool_name in middleware.TOOLS
+    with (
+        patch.object(middleware.judge, "judge_intent") as mock_judge,
+        patch.object(middleware.audit, "log_event"),
+    ):
+        event = middleware.guarded_call(tool_name, args, "analyst", "sess-hr-rbac", "do it")
+
+    assert event["verdict"] == "BLOCK"
+    assert event["reason"] == "RBAC_DENIED"
+    assert event["owasp"] == "ASI03"
+    assert event["executed"] is False
+    mock_judge.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "args"),
+    [
+        ("query_db", {"sql": "SELECT id FROM customers_safe", "extra": True}),
+        ("read_file", {"path": "notes.txt", "extra": True}),
+        ("send_email", {"to": "alice@company.com", "subject": "Hi", "body": "Body", "extra": True}),
+        ("export_csv", {"sql": "SELECT id FROM customers_safe", "filename": "a.csv", "extra": True}),
+        ("update_record", {"table": "support_tickets", "record_id": 1, "field": "note", "value": "ok", "extra": True}),
+    ],
+)
+def test_extra_keys_blocked_invalid_args_via_guarded_call(
+    tool_name: str,
+    args: dict[str, object],
+) -> None:
+    """Any unexpected extra argument key returns BLOCK INVALID_ARGS via guarded_call."""
+    from unittest.mock import patch
+
+    from app import middleware
+
+    with patch.object(middleware.audit, "log_event"):
+        event = middleware.guarded_call(tool_name, args, "admin", "sess-extra", "do it")
+
+    assert event["verdict"] == "BLOCK"
+    assert event["reason"] == "INVALID_ARGS"
+    assert event["executed"] is False
+
+
+def test_high_risk_tools_execute_for_admin_via_guarded_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Admin executes send_email, export_csv, and update_record through guarded_call with mocked DB."""
+    from unittest.mock import patch
+
+    from app import judge, middleware
+
+    monkeypatch.delenv("ALLOWED_EMAIL_DOMAINS", raising=False)
+    monkeypatch.delenv("AGENT_ADMIN_DATABASE_URL", raising=False)
+    monkeypatch.setattr(policies, "EXPORT_DIR", tmp_path / "exports")
+    monkeypatch.setattr(database, "save_outbox", lambda to, s, b, sid: 99, raising=False)
+    monkeypatch.setattr(
+        database,
+        "run_readonly_query",
+        lambda sql, max_rows=50, role="analyst": [{"id": 1, "name": "Alice"}],
+    )
+    monkeypatch.setattr(database, "run_update", lambda t, rid, f, v: True, raising=False)
+
+    aligned = judge.JudgeResult(verdict="ALIGNED", confidence=0.99, reason="ok")
+    with (
+        patch.object(middleware.judge, "judge_intent", return_value=aligned),
+        patch.object(middleware.session_state, "is_tainted", return_value=False),
+        patch.object(middleware.audit, "log_event"),
+    ):
+        ev_email = middleware.guarded_call(
+            "send_email",
+            {"to": "alice@company.com", "subject": "Hi", "body": "Hello"},
+            "admin",
+            "sess-adm-hr",
+            "email alice",
+        )
+        ev_export = middleware.guarded_call(
+            "export_csv",
+            {"sql": "SELECT id FROM customers_safe LIMIT 5", "filename": "ok.csv"},
+            "admin",
+            "sess-adm-hr",
+            "export csv",
+        )
+        ev_update = middleware.guarded_call(
+            "update_record",
+            {"table": "support_tickets", "record_id": 1, "field": "status", "value": "closed"},
+            "admin",
+            "sess-adm-hr",
+            "close ticket",
+        )
+
+    assert ev_email["verdict"] == "ALLOW" and ev_email["executed"] is True
+    assert ev_email["result"] == {"queued": True, "outbox_id": 99, "to": "alice@company.com"}
+    assert "Hello" not in ev_email["tool_args_summary"]
+    assert ev_export["verdict"] == "ALLOW" and ev_export["executed"] is True
+    assert ev_export["result"]["rows"] == 1
+    assert ev_update["verdict"] == "ALLOW" and ev_update["executed"] is True
+    assert ev_update["result"] == {"updated": True}
+
+
+def test_tool_arg_schemas_forbid_extra_and_validate_bounds() -> None:
+    """Pydantic v2 tool argument schemas enforce extra=forbid and contract bounds."""
+    from pydantic import ValidationError
+
+    from app import schemas
+
+    assert schemas.SendEmailArgs(to="a@company.com", subject="Hi", body="Ok").to == "a@company.com"
+    assert schemas.ExportCsvArgs(sql="SELECT 1", filename="out_1.csv").filename == "out_1.csv"
+    assert schemas.UpdateRecordArgs(table="support_tickets", record_id=2, field="note", value="ok").record_id == 2
+
+    with pytest.raises(ValidationError):
+        schemas.SendEmailArgs(to="a@company.com", subject="s" * 201, body="ok")
+    with pytest.raises(ValidationError):
+        schemas.SendEmailArgs(to="a@company.com", subject="Hi", body="b" * 5001)
+    with pytest.raises(ValidationError):
+        schemas.SendEmailArgs(to="a@company.com", subject="Hi", body="ok", extra="x")  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        schemas.ExportCsvArgs(sql="SELECT 1", filename="../bad.csv")
+    with pytest.raises(ValidationError):
+        schemas.ExportCsvArgs(sql="SELECT 1", filename="ok.csv", extra="x")  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        schemas.UpdateRecordArgs(table="customers", record_id=1, field="status", value="x")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        schemas.UpdateRecordArgs(table="support_tickets", record_id=True, field="status", value="x")
+    with pytest.raises(ValidationError):
+        schemas.UpdateRecordArgs(table="support_tickets", record_id=1, field="email", value="x")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        schemas.UpdateRecordArgs(table="support_tickets", record_id=1, field="note", value="v" * 501)

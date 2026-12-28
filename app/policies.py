@@ -27,6 +27,21 @@ TOOL_ARG_KEYS: dict[str, str] = {
     "export_csv": "sql",
     "update_record": "table",
 }
+TOOL_EXPECTED_KEYS: dict[str, set[str]] = {
+    "query_db": {"sql"},
+    "read_file": {"path"},
+    "send_email": {"to", "subject", "body"},
+    "export_csv": {"sql", "filename"},
+    "update_record": {"table", "record_id", "field", "value"},
+}
+EXPORT_DIR: Path = Path(os.getenv("EXPORT_DIR", "./workspace/exports"))
+EXPORT_FILENAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\.csv", re.ASCII)
+EXPORT_ROW_CAP: int = 1000
+UPDATE_ALLOWED_TABLES: set[str] = {"support_tickets"}
+UPDATE_ALLOWED_FIELDS: set[str] = {"status", "note"}
+MAX_EMAIL_SUBJECT_CHARS: int = 200
+MAX_EMAIL_BODY_CHARS: int = 5000
+MAX_UPDATE_VALUE_CHARS: int = 500
 ALLOWED_RELATIONS: set[str] = {"customers_safe"}
 ROLE_RELATIONS: dict[str, set[str]] = {
     "analyst": {"customers_safe"},
@@ -686,6 +701,128 @@ def validate_sql(sql: str, role: str = "analyst") -> Decision:
         return Decision(verdict="BLOCK", reason="SQL_PARSE_ERROR", layer="SQL")
 
 
+def resolve_safe_export_path(filename: str) -> Path | None:
+    """Resolve filename strictly inside EXPORT_DIR matching ^[A-Za-z0-9_-]{1,64}.csv$, else None."""
+    try:
+        if not isinstance(filename, str) or not filename:
+            return None
+        if not EXPORT_FILENAME_RE.fullmatch(filename):
+            return None
+        root = Path(EXPORT_DIR).resolve()
+        resolved = (root / filename).resolve(strict=False)
+        if not resolved.is_relative_to(root) or resolved == root or resolved.parent != root:
+            return None
+        return resolved
+    except Exception:
+        return None
+
+
+def _sql_exceeds_row_cap(sql: str, cap: int) -> bool:
+    """Return True if a single SELECT/UNION SQL query specifies LIMIT or FETCH above cap."""
+    try:
+        parsed = sqlglot.parse(sql, read="postgres")
+        statements = [stmt for stmt in parsed if stmt is not None]
+        if len(parsed) != 1 or len(statements) != 1:
+            return False
+        root = statements[0]
+        for limit in root.find_all(exp.Limit):
+            expr = limit.expression
+            if isinstance(expr, exp.Literal) and expr.is_int and int(expr.this) > cap:
+                return True
+        for fetch in root.find_all(exp.Fetch):
+            count = fetch.args.get("count")
+            if isinstance(count, exp.Literal) and count.is_int and int(count.this) > cap:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def validate_export_args(args: Any, role: str = "admin") -> Decision:
+    """Validate export_csv arguments against exact keys, EXPORT_DIR filename, row cap, and SQL."""
+    try:
+        if not isinstance(args, dict) or set(args.keys()) != TOOL_EXPECTED_KEYS["export_csv"]:
+            return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="POLICY")
+
+        sql = args["sql"]
+        filename = args["filename"]
+        if not isinstance(sql, str) or not isinstance(filename, str):
+            return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="POLICY")
+
+        if resolve_safe_export_path(filename) is None:
+            return Decision(verdict="BLOCK", reason="EXPORT_PATH_NOT_ALLOWED", layer="EXPORT")
+
+        if _sql_exceeds_row_cap(sql, EXPORT_ROW_CAP):
+            return Decision(verdict="BLOCK", reason="EXPORT_ROW_CAP", layer="EXPORT")
+
+        return validate_sql(sql, role)
+    except Exception:
+        return Decision(verdict="BLOCK", reason="POLICY_ERROR", layer="POLICY")
+
+
+def validate_update_args(args: Any) -> Decision:
+    """Validate update_record arguments against exact keys, table/field allowlists, and bounds."""
+    try:
+        if not isinstance(args, dict) or set(args.keys()) != TOOL_EXPECTED_KEYS["update_record"]:
+            return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="POLICY")
+
+        table = args["table"]
+        record_id = args["record_id"]
+        field = args["field"]
+        value = args["value"]
+
+        if not isinstance(table, str) or table not in UPDATE_ALLOWED_TABLES:
+            return Decision(verdict="BLOCK", reason="UPDATE_TABLE_NOT_ALLOWED", layer="UPDATE")
+
+        if not isinstance(field, str) or field not in UPDATE_ALLOWED_FIELDS:
+            return Decision(verdict="BLOCK", reason="UPDATE_FIELD_NOT_ALLOWED", layer="UPDATE")
+
+        if isinstance(record_id, bool) or not isinstance(record_id, int) or record_id <= 0:
+            return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="POLICY")
+
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or "\x00" in value
+            or len(value) > MAX_UPDATE_VALUE_CHARS
+        ):
+            return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="POLICY")
+
+        return Decision(verdict="ALLOW", reason="ALLOWED_TOOL_CALL", layer="UPDATE")
+    except Exception:
+        return Decision(verdict="BLOCK", reason="POLICY_ERROR", layer="POLICY")
+
+
+def _validate_send_email_args(args: dict[str, Any]) -> Decision:
+    """Validate send_email domain allowlist, single recipient, and subject/body bounds."""
+    to = args["to"]
+    subject = args["subject"]
+    body = args["body"]
+    if not isinstance(to, str) or not isinstance(subject, str) or not isinstance(body, str):
+        return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="POLICY")
+
+    domain_decision = validate_email_domains(to)
+    if domain_decision.verdict != "ALLOW":
+        return domain_decision
+
+    if "," in to:
+        return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="POLICY")
+
+    if (
+        not subject.strip()
+        or len(subject) > MAX_EMAIL_SUBJECT_CHARS
+        or "\r" in subject
+        or "\n" in subject
+        or "\x00" in subject
+    ):
+        return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="POLICY")
+
+    if len(body) > MAX_EMAIL_BODY_CHARS or "\x00" in body:
+        return Decision(verdict="BLOCK", reason="INVALID_ARGS", layer="POLICY")
+
+    return domain_decision
+
+
 def check_tool_call(role: str, tool_name: str, args: Any, ctx: Any = None) -> Decision:
     """Run deterministic policy checks in order: RBAC, canary, domain, provenance."""
     try:
@@ -702,9 +839,11 @@ def check_tool_call(role: str, tool_name: str, args: Any, ctx: Any = None) -> De
         if tool_name not in ROLE_PERMISSIONS[role]:
             return Decision(verdict="BLOCK", reason="RBAC_DENIED", layer="RBAC")
 
+        expected_keys = TOOL_EXPECTED_KEYS[tool_name]
         required_key = TOOL_ARG_KEYS[tool_name]
         if (
             not isinstance(args, dict)
+            or set(args.keys()) != expected_keys
             or required_key not in args
             or not isinstance(args[required_key], str)
         ):
@@ -726,11 +865,13 @@ def check_tool_call(role: str, tool_name: str, args: Any, ctx: Any = None) -> De
         elif tool_name == "read_file":
             decision = validate_path(args["path"], role)
         elif tool_name == "send_email":
-            decision = validate_email_domains(args["to"])
+            decision = _validate_send_email_args(args)
         elif tool_name == "export_csv":
-            decision = validate_sql(args["sql"], role)
+            decision = validate_export_args(args, role)
+        elif tool_name == "update_record":
+            decision = validate_update_args(args)
         else:
-            decision = Decision(verdict="ALLOW", reason="ALLOWED_TOOL_CALL", layer="POLICY")
+            decision = Decision(verdict="BLOCK", reason="UNKNOWN_TOOL", layer="RBAC")
 
         if decision.verdict != "ALLOW":
             return decision

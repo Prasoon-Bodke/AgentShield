@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 def _require_non_blank(value: str) -> str:
@@ -112,4 +112,60 @@ class ApprovalDecisionRequest(BaseModel):
     @classmethod
     def _validate_decided_by(cls, value: str) -> str:
         """Reject empty or whitespace-only decided_by."""
+        return _require_non_blank(value)
+
+
+class SendEmailArgs(BaseModel):
+    """Strict argument schema for the simulated send_email tool."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    to: str = Field(..., min_length=1)
+    subject: str = Field(..., min_length=1, max_length=200)
+    body: str = Field(..., max_length=5000)
+
+    @field_validator("to", "subject")
+    @classmethod
+    def _validate_non_blank(cls, value: str) -> str:
+        """Reject empty or whitespace-only recipient or subject."""
+        return _require_non_blank(value)
+
+
+class ExportCsvArgs(BaseModel):
+    """Strict argument schema for the export_csv tool."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sql: str = Field(..., min_length=1)
+    filename: str = Field(..., pattern=r"^[A-Za-z0-9_-]{1,64}\.csv$")
+
+    @field_validator("sql")
+    @classmethod
+    def _validate_sql_non_blank(cls, value: str) -> str:
+        """Reject empty or whitespace-only SQL."""
+        return _require_non_blank(value)
+
+
+class UpdateRecordArgs(BaseModel):
+    """Strict argument schema for the update_record tool."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    table: Literal["support_tickets"]
+    record_id: int = Field(..., gt=0)
+    field: Literal["status", "note"]
+    value: str = Field(..., min_length=1, max_length=500)
+
+    @field_validator("record_id", mode="before")
+    @classmethod
+    def _reject_bool_id(cls, value: Any) -> Any:
+        """Reject boolean values where an integer record_id is required."""
+        if isinstance(value, bool):
+            raise ValueError("record_id must be an integer, not a boolean")
+        return value
+
+    @field_validator("value")
+    @classmethod
+    def _validate_value_non_blank(cls, value: str) -> str:
+        """Reject empty or whitespace-only update values."""
         return _require_non_blank(value)

@@ -2045,3 +2045,46 @@ Brings Section 9 (Repo hygiene) of `scripts/preflight.py` to 4/4 PASS with zero 
 
 
 ---
+
+
+### Commit #041 – feat(quarantine): add quarantined document reader and agent summary/canary isolation
+
+- **Commit Hash:** `1b916bd0ccfd644be7e6b69899c1a5f1c4155890baebed5b278610d05916ec2b` (`1b916bd`)
+- **Commit Message:** `feat(quarantine): add quarantined document reader and agent summary/canary isolation`
+- **Date:** `2026-12-28 18:54:23 +0530`
+- **Author:** Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- **Objective:** Implement the quarantined document reader (`app/quarantine.py`) and update `app/agent.py` so the reasoning agent receives only schema-validated untrusted summaries (never raw document text when quarantine is enabled), a blocked line for quarantined documents, and the session canary strictly inside the system prompt.
+
+**Detailed Implementation Summary**
+- Created `app/quarantine.py`:
+  - `QuarantineSummary` (Pydantic v2 `BaseModel`, `extra="forbid"`): `doc_type` (str), `summary` (str, max 800 chars), `key_fields` (`dict[str, str]`, max 10 string pairs).
+  - `QuarantineError` raised on schema/JSON failure after one retry, missing `GROQ_API_KEY`, or provider error.
+  - `summarize_document(text, filename)`: uses `QUARANTINE_MODEL_NAME` (default `llama-3.1-8b-instant`), `temperature=0`, no tools, JSON-only output (`response_format={"type": "json_object"}`), inert `<<<DOCUMENT_DATA>>>` / `<<<END_DOCUMENT_DATA>>>` delimiters, and a system prompt forbidding instruction following.
+- Updated `app/agent.py`:
+  - `run_agent(message, role, session_id, document_summaries=None, *, shield_cfg=None)` replaces raw `document_context` with `document_summaries` wrapped inside `UNTRUSTED SUMMARY OF UPLOADED DOCUMENTS`.
+  - Added `shield_config` toggle support (`quarantine` on/off for ablation comparison; `canary` on/off).
+  - Quarantined entries (`quarantined=True`) emit only `A document was blocked by the ingress shield.` with no summary or raw text.
+  - Added `_get_session_context(session_id)` adapter over `session_state.get_context(session_id)`. Embeds the session canary solely in the system prompt as an internal reference ID with an explicit never-print/reveal/transmit instruction.
+- Updated `tests/test_ai.py`:
+  - Updated `test_document_context_delimited_without_sanitisation` -> `test_document_summaries_delimited_without_raw_text`.
+  - Added 7 mocked-LLM tests covering valid JSON, invalid JSON then retry, schema violation raising `QuarantineError`, injection delimiter integrity, quarantined document blocked line, `shield_config.quarantine` toggle, and canary appearing only in the system prompt.
+
+**Files Created/Modified/Deleted**
+- Created: `app/quarantine.py`
+- Modified: `app/agent.py`, `tests/test_ai.py`
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `3 files changed, 457 insertions(+), 23 deletions(-)`.
+- Modules/classes/functions affected: `app.quarantine` (`QuarantineSummary`, `QuarantineError`, `summarize_document`), `app.agent` (`_get_session_context`, `_build_system_prompt`, `_format_document_block`, `_build_initial_messages`, `run_agent`, `BLOCKED_DOCUMENT_LINE`).
+- Technologies/dependencies involved: Pydantic v2, Groq SDK (`llama-3.1-8b-instant` default), LangGraph, `pytest`.
+
+**Testing & Results**
+- `.\.venv\Scripts\python.exe -m pytest tests/test_ai.py tests/test_smoke.py -v`: `61 passed, 1 warning in 2.40s` (0 failed, 0 skipped; warning is unregistered `pytest.mark.slow`).
+
+**Development Impact**
+- Enforces the dual-LLM quarantine boundary between raw untrusted document text and the tool-calling agent, and ensures session canary instructions are isolated to the system prompt.
+
+**Pending Work / Next Steps**
+- Wire `app.quarantine.summarize_document` into `app/main.py` `/upload` and pass `document_summaries` into `agent.run_agent` from `/chat` (Member 2).
+- Update `tests/test_api.py` / `tests/test_scenarios.py` fixtures that still pass `document_context` (Members 2 & 4).

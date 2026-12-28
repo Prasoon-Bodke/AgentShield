@@ -334,6 +334,15 @@ def _model_scan_chunk(chunk: str, client: Groq, model_name: str) -> float:
     return _parse_model_score(content)
 
 
+# Optional Groq Prompt Guard fallback (disabled by default in RP-2).
+ENABLE_GROQ_PROMPT_GUARD_ENV = "ENABLE_GROQ_PROMPT_GUARD"
+
+
+def _is_groq_fallback_enabled() -> bool:
+    """Return True only when ENABLE_GROQ_PROMPT_GUARD is explicitly enabled."""
+    return os.getenv(ENABLE_GROQ_PROMPT_GUARD_ENV, "").strip().lower() in {"1", "true", "yes"}
+
+
 def _format_reason(
     heuristic_reasons: list[str],
     model_score: float | None,
@@ -366,7 +375,10 @@ def _format_reason(
         return f"Model layer ({model_name}) flagged probable prompt injection with score {model_score:.2f}."
     if model_available:
         return f"Heuristic and model ({model_name}) layers found no prompt-injection patterns."
-    return "Heuristic layer found no prompt-injection patterns (model layer skipped: GROQ_API_KEY not set)."
+    return (
+        "Heuristic layer found no prompt-injection patterns "
+        "(local ONNX model unavailable; Groq Prompt Guard fallback disabled)."
+    )
 
 
 def scan_text(
@@ -374,7 +386,7 @@ def scan_text(
     *,
     _model_scorer: Callable[[str], float] | None = None,
 ) -> ScanResult:
-    """Scan document text for prompt injection using heuristic and Groq model layers.
+    """Scan document text for prompt injection using heuristics, shared local ONNX, and optional Groq fallback.
 
     Never raises; returns SUSPICIOUS with reason RATE_LIMITED on HTTP 429 or SCANNER_ERROR on other failures.
     """
@@ -383,7 +395,7 @@ def scan_text(
             return ScanResult(label="SUSPICIOUS", score=SUSPICIOUS_THRESHOLD, reason="SCANNER_ERROR")
 
         chunks = _chunk_text(text)
-        model_name = _get_guard_model_name()
+        model_name = "deberta-v3-onnx"
 
         best_heuristic_score = 0.0
         best_heuristic_reasons: list[str] = []
@@ -395,7 +407,7 @@ def scan_text(
                 best_heuristic_score = h_score
                 best_heuristic_reasons = h_reasons
 
-        # Short-circuit: skip Prompt Guard completely when heuristics already hit INJECTION.
+        # Short-circuit: skip model layers completely when heuristics already hit INJECTION.
         if best_heuristic_score >= INJECTION_THRESHOLD:
             final_score = round(max(0.0, min(1.0, best_heuristic_score)), 4)
             reason = _format_reason(
@@ -408,10 +420,18 @@ def scan_text(
             )
             return ScanResult(label=_label_for_score(final_score), score=final_score, reason=reason)
 
+        onnx_classifier = None
         client: Groq | None = None
         if _model_scorer is None:
-            client = _build_groq_client()
-        model_available = _model_scorer is not None or client is not None
+            from app import ingress
+
+            onnx_classifier = ingress.load_onnx_classifier()
+            if onnx_classifier is None and _is_groq_fallback_enabled():
+                model_name = _get_guard_model_name()
+                client = _build_groq_client()
+        model_available = (
+            _model_scorer is not None or onnx_classifier is not None or client is not None
+        )
 
         best_model_score: float | None = None
         model_error = False
@@ -426,6 +446,8 @@ def scan_text(
                     try:
                         if _model_scorer is not None:
                             m_score = max(0.0, min(1.0, float(_model_scorer(chunk))))
+                        elif onnx_classifier is not None:
+                            m_score = max(0.0, min(1.0, float(onnx_classifier.score(chunk))))
                         else:
                             assert client is not None
                             m_score = _model_scan_chunk(chunk, client, model_name)

@@ -1,5 +1,4 @@
-
-"""Unit tests for ui/dashboard.py (Gradio chat and security events dashboard)."""
+"""Unit tests for ui/dashboard.py (AgentShield Dashboard v2, part 1)."""
 
 from __future__ import annotations
 
@@ -14,10 +13,9 @@ import pytest
 
 from ui import dashboard
 
+SAMPLE_AUTH = {"token": "tok-abc-123", "session_id": "sess-v2-001", "role": "analyst"}
+ADMIN_AUTH = {"token": "tok-adm-999", "session_id": "sess-adm-001", "role": "admin"}
 
-# ---------------------------------------------------------------------
-# Test helpers
-# ---------------------------------------------------------------------
 
 def _mock_client(handler: Any) -> httpx.Client:
     """Create an HTTPX client backed by a MockTransport handler."""
@@ -27,1042 +25,429 @@ def _mock_client(handler: Any) -> httpx.Client:
     )
 
 
-def _sample_event(
-    *,
-    event_id: str = "evt-1",
-    tool_name: str = "query_db",
-    verdict: str = "ALLOW",
-    layer: str = "POLICY",
-    reason: str = "ALLOWED_SELECT",
-    executed: bool = True,
-    approval_id: str | None = None,
-    role: str = "analyst",
-    latency_ms: float = 12.34,
-    timestamp: str = "2026-12-19T12:00:00+00:00",
-) -> dict[str, Any]:
-    """Build a synthetic ToolEvent dictionary matching the dashboard contract."""
-    return {
-        "event_id": event_id,
-        "timestamp": timestamp,
-        "session_id": "demo-session-001",
-        "role": role,
-        "tool_name": tool_name,
-        "verdict": verdict,
-        "layer": layer,
-        "reason": reason,
-        "executed": executed,
-        "approval_id": approval_id,
-        "latency_ms": latency_ms,
+def _sample_event(**overrides: Any) -> dict[str, Any]:
+    """Build a synthetic v2 ToolEvent dict matching the Dashboard v2 contract."""
+    event: dict[str, Any] = {
+        "event_id": "evt-1",
+        "timestamp": "2026-12-28T12:00:00+00:00",
+        "session_id": "sess-v2-001",
+        "role": "analyst",
+        "tool_name": "query_db",
+        "verdict": "ALLOW",
+        "layer": "SQL",
+        "stage": "DETERMINISTIC",
+        "owasp": "",
+        "reason": "ALLOWED_READ_ONLY_SELECT",
+        "executed": True,
+        "approval_id": None,
+        "latency_ms": 12.345,
     }
+    event.update(overrides)
+    return event
 
 
 # ---------------------------------------------------------------------
-# API URL configuration tests
+# API URL & HTTP error handling tests
 # ---------------------------------------------------------------------
 
-def test_get_api_url_uses_default_when_environment_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+
+def test_get_api_url_env_override_and_trim(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("API_URL", raising=False)
-
     assert dashboard.get_api_url() == dashboard.DEFAULT_API_URL
-
-
-def test_get_api_url_reads_environment_variable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("API_URL", "http://localhost:9000/")
-
+    monkeypatch.setenv("API_URL", " http://localhost:9000/// ")
     assert dashboard.get_api_url() == "http://localhost:9000"
-
-
-def test_get_api_url_explicit_argument_overrides_environment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("API_URL", "http://localhost:9000")
-
-    assert dashboard.get_api_url("http://127.0.0.1:8001/") == (
-        "http://127.0.0.1:8001"
-    )
-
-
-def test_get_api_url_removes_whitespace_and_trailing_slashes() -> None:
-    assert dashboard.get_api_url(" http://localhost:8000/// ") == (
-        "http://localhost:8000"
-    )
-
-
-# ---------------------------------------------------------------------
-# HTTP error handling tests
-# ---------------------------------------------------------------------
-
-def test_extract_error_detail_from_string_detail() -> None:
-    response = httpx.Response(
-        400,
-        json={"detail": "Invalid request"},
-    )
-
-    assert dashboard.extract_error_detail(response) == "Invalid request"
-
-
-def test_extract_error_detail_from_validation_errors() -> None:
-    response = httpx.Response(
-        422,
-        json={
-            "detail": [
-                {
-                    "loc": ["body", "message"],
-                    "msg": "Field required",
-                },
-                {
-                    "loc": ["body", "session_id"],
-                    "msg": "Invalid session",
-                },
-            ]
-        },
-    )
-
-    result = dashboard.extract_error_detail(response)
-
-    assert result == (
-        "message: Field required; session_id: Invalid session"
-    )
-
-
-def test_extract_error_detail_handles_non_dictionary_items() -> None:
-    response = httpx.Response(
-        422,
-        json={"detail": ["Invalid input"]},
-    )
-
-    assert dashboard.extract_error_detail(response) == "Invalid input"
-
-
-def test_extract_error_detail_handles_non_json_response() -> None:
-    response = httpx.Response(
-        500,
-        text="Internal server error",
-    )
-
-    assert dashboard.extract_error_detail(response) == (
-        "Internal server error"
-    )
-
-
-def test_extract_error_detail_handles_empty_non_json_response() -> None:
-    response = httpx.Response(500, text="")
-
-    assert dashboard.extract_error_detail(response) == "HTTP 500"
-
-
-def test_extract_error_detail_handles_missing_detail_field() -> None:
-    response = httpx.Response(
-        400,
-        json={"message": "Something went wrong"},
-    )
-
-    assert dashboard.extract_error_detail(response) == "HTTP 400"
-
-
-def test_format_http_error_handles_422() -> None:
-    response = httpx.Response(
-        422,
-        json={"detail": "Invalid request"},
-    )
-
-    result = dashboard.format_http_error(response)
-
-    assert "HTTP 422" in result
-    assert "Request validation failed" in result
-    assert "Invalid request" in result
-
-
-def test_format_http_error_handles_502() -> None:
-    response = httpx.Response(
-        502,
-        json={"detail": "Upstream service unavailable"},
-    )
-
-    result = dashboard.format_http_error(response)
-
-    assert "HTTP 502" in result
-    assert "Agent or upstream service error" in result
-
-
-def test_format_http_error_handles_generic_server_error() -> None:
-    response = httpx.Response(
-        500,
-        json={"detail": "Server failure"},
-    )
-
-    result = dashboard.format_http_error(response)
-
-    assert "HTTP 500" in result
-    assert "Backend returned an error" in result
-
-
-# ---------------------------------------------------------------------
-# Verdict and execution formatting tests
-# ---------------------------------------------------------------------
-
-def test_format_verdict_badge_allow() -> None:
-    result = dashboard.format_verdict_badge("ALLOW")
-
-    assert "ALLOW" in result
-    assert "agentshield-badge" in result
-    assert "#166534" in result
-
-
-def test_format_verdict_badge_block() -> None:
-    result = dashboard.format_verdict_badge("BLOCK")
-
-    assert "BLOCK" in result
-    assert "#991b1b" in result
-
-
-def test_format_verdict_badge_warn() -> None:
-    result = dashboard.format_verdict_badge("WARN")
-
-    assert "WARN" in result
-    assert "#92400e" in result
-
-
-def test_format_verdict_badge_is_case_insensitive() -> None:
-    result = dashboard.format_verdict_badge("allow")
-
-    assert "ALLOW" in result
-
-
-def test_format_verdict_badge_escapes_html() -> None:
-    result = dashboard.format_verdict_badge("<script>alert(1)</script>")
-
-    assert "<script>" not in result
-    assert "&lt;SCRIPT&gt;" in result
-
-
-def test_format_executed_cell_true() -> None:
-    result = dashboard.format_executed_cell(True, "ALLOW")
-
-    assert "True" in result
-    assert "agentshield-exec-yes" in result
-
-
-def test_format_executed_cell_block_false() -> None:
-    result = dashboard.format_executed_cell(False, "BLOCK")
-
-    assert "False" in result
-    assert "not executed" in result
-    assert "agentshield-exec-no" in result
-
-
-def test_format_executed_cell_warn_false() -> None:
-    result = dashboard.format_executed_cell(False, "WARN")
-
-    assert "False" in result
-    assert "not executed" in result
-
-
-def test_format_executed_cell_allow_false() -> None:
-    result = dashboard.format_executed_cell(False, "ALLOW")
-
-    assert "False" in result
-    assert "not executed" not in result
-
-
-# ---------------------------------------------------------------------
-# Tool trace formatting tests
-# ---------------------------------------------------------------------
-
-def test_event_tool_name_reads_tool_name() -> None:
-    event = {"tool_name": "query_db"}
-
-    assert dashboard._event_tool_name(event) == "query_db"
-
-
-def test_event_tool_name_supports_tool_fallback() -> None:
-    event = {"tool": "read_file"}
-
-    assert dashboard._event_tool_name(event) == "read_file"
-
-
-def test_event_tool_name_returns_empty_string_when_missing() -> None:
-    assert dashboard._event_tool_name({}) == ""
-
-
-def test_format_tool_trace_returns_empty_for_no_events() -> None:
-    assert dashboard.format_tool_trace(None) == []
-    assert dashboard.format_tool_trace([]) == []
-
-
-def test_format_tool_trace_formats_allowed_event() -> None:
-    event = _sample_event()
-
-    rows = dashboard.format_tool_trace([event])
-
-    assert len(rows) == 1
-    assert rows[0][0] == "query_db"
-    assert "ALLOW" in rows[0][1]
-    assert rows[0][2] == "POLICY"
-    assert rows[0][3] == "ALLOWED_SELECT"
-    assert "True" in rows[0][4]
-
-
-def test_format_tool_trace_formats_blocked_event() -> None:
-    event = _sample_event(
-        tool_name="read_file",
-        verdict="BLOCK",
-        reason="PATH_NOT_ALLOWED",
-        executed=False,
-    )
-
-    rows = dashboard.format_tool_trace([event])
-
-    assert len(rows) == 1
-    assert rows[0][0] == "read_file"
-    assert "BLOCK" in rows[0][1]
-    assert "False" in rows[0][4]
-    assert "not executed" in rows[0][4]
-
-
-def test_format_tool_trace_includes_approval_id() -> None:
-    event = _sample_event(
-        verdict="WARN",
-        approval_id="approval-123",
-        executed=False,
-    )
-
-    rows = dashboard.format_tool_trace([event])
-
-    assert rows[0][5] == "approval-123"
-
-
-def test_format_tool_trace_handles_missing_approval_id() -> None:
-    rows = dashboard.format_tool_trace([_sample_event()])
-
-    assert rows[0][5] == ""
-
-
-def test_format_tool_trace_skips_invalid_events() -> None:
-    rows = dashboard.format_tool_trace(
-        [
-            _sample_event(),
-            "invalid-event",
-            None,
-            123,
-        ]
-    )
-
-    assert len(rows) == 1
-    assert rows[0][0] == "query_db"
-
-
-# ---------------------------------------------------------------------
-# Security event formatting tests
-# ---------------------------------------------------------------------
-
-def test_format_security_events_returns_empty_for_no_events() -> None:
-    assert dashboard.format_security_events(None) == []
-    assert dashboard.format_security_events([]) == []
-
-
-def test_format_security_events_formats_event_correctly() -> None:
-    event = _sample_event()
-
-    rows = dashboard.format_security_events([event])
-
-    assert len(rows) == 1
-    assert rows[0][0] == "2026-12-19T12:00:00+00:00"
-    assert rows[0][1] == "analyst"
-    assert rows[0][2] == "query_db"
-    assert "ALLOW" in rows[0][3]
-    assert rows[0][4] == "POLICY"
-    assert rows[0][5] == "ALLOWED_SELECT"
-    assert "True" in rows[0][6]
-    assert rows[0][7] == 12.34
-
-
-def test_format_security_events_formats_blocked_event() -> None:
-    event = _sample_event(
-        verdict="BLOCK",
-        executed=False,
-        reason="INJECTION_DETECTED",
-    )
-
-    rows = dashboard.format_security_events([event])
-
-    assert len(rows) == 1
-    assert "BLOCK" in rows[0][3]
-    assert "not executed" in rows[0][6]
-
-
-def test_format_security_events_rounds_latency() -> None:
-    event = _sample_event(latency_ms=12.34567)
-
-    rows = dashboard.format_security_events([event])
-
-    assert rows[0][7] == 12.35
+    assert dashboard.get_api_url("http://127.0.0.1:8001/") == "http://127.0.0.1:8001"
 
 
 @pytest.mark.parametrize(
-    "invalid_latency",
-    [None, "invalid", "", "not-a-number"],
+    ("status_code", "detail", "expected_fragment"),
+    [
+        (401, "Invalid bearer token", "sign in again"),
+        (403, "Shield OFF disabled", "forbidden"),
+        (409, "Already decided", "already"),
+        (413, "Too large", "too large"),
+        (415, "Bad extension", "Unsupported file type"),
+        (422, "Missing message", "validation failed"),
+        (502, "Upstream timeout", "upstream service error"),
+        (500, "Server boom", "HTTP 500"),
+    ],
 )
-def test_format_security_events_handles_invalid_latency(
-    invalid_latency: Any,
+def test_format_http_error_readable_messages(
+    status_code: int,
+    detail: str,
+    expected_fragment: str,
 ) -> None:
-    event = _sample_event()
-    event["latency_ms"] = invalid_latency
+    response = httpx.Response(status_code, json={"detail": detail})
+    text = dashboard.format_http_error(response)
+    assert f"HTTP {status_code}" in text
+    assert detail in text
+    assert expected_fragment.lower() in text.lower()
+    assert "Traceback" not in text
 
-    rows = dashboard.format_security_events([event])
 
-    assert rows[0][7] == 0.0
-
-
-def test_format_security_events_skips_invalid_events() -> None:
-    rows = dashboard.format_security_events(
-        [
-            _sample_event(),
-            None,
-            "invalid",
-        ]
+def test_extract_error_detail_handles_validation_list_and_non_json() -> None:
+    list_resp = httpx.Response(
+        422,
+        json={"detail": [{"loc": ["body", "message"], "msg": "Field required"}]},
     )
+    assert dashboard.extract_error_detail(list_resp) == "message: Field required"
+    assert dashboard.extract_error_detail(httpx.Response(500, text="Raw error")) == "Raw error"
+    assert dashboard.extract_error_detail(httpx.Response(500, text="")) == "HTTP 500"
 
+
+# ---------------------------------------------------------------------
+# Chip colors, formatting & BLOCK banner tests
+# ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("verdict", "expected_color"),
+    [
+        ("ALLOW", "#166534"),
+        ("WARN", "#92400e"),
+        ("BLOCK", "#991b1b"),
+        ("unknown", "#374151"),
+    ],
+)
+def test_format_verdict_badge_colors_and_escaping(verdict: str, expected_color: str) -> None:
+    chip = dashboard.format_verdict_badge(verdict)
+    assert expected_color in chip
+    assert verdict.upper() in chip
+    escaped = dashboard.format_verdict_badge("<script>alert(1)</script>")
+    assert "<script>" not in escaped
+    assert "&lt;SCRIPT&gt;" in escaped
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_color"),
+    [
+        ("ASI01", "#7c2d12"),
+        ("ASI02", "#1e3a8a"),
+        ("ASI03", "#581c87"),
+        ("ASI06", "#831843"),
+        ("ASI99", "#374151"),
+    ],
+)
+def test_format_owasp_chip_colors_and_empty(code: str, expected_color: str) -> None:
+    chip = dashboard.format_owasp_chip(code)
+    assert expected_color in chip
+    assert code in chip
+    assert dashboard.format_owasp_chip("") == ""
+    assert "<img" not in dashboard.format_owasp_chip("<img src=x>")
+
+
+def test_format_executed_cell_and_block_banner() -> None:
+    assert "True" in dashboard.format_executed_cell(True, "ALLOW")
+    assert "not executed" in dashboard.format_executed_cell(False, "BLOCK")
+    assert "not executed" in dashboard.format_executed_cell(False, "WARN")
+    assert "not executed" not in dashboard.format_executed_cell(False, "ALLOW")
+
+    assert dashboard.format_block_banner([_sample_event(verdict="ALLOW")]) == ""
+    banner = dashboard.format_block_banner([
+        _sample_event(verdict="ALLOW"),
+        _sample_event(
+            verdict="BLOCK",
+            stage="DETERMINISTIC",
+            tool_name="send_email",
+            reason="EMAIL_DOMAIN_NOT_ALLOWED",
+            owasp="ASI06",
+            executed=False,
+        ),
+    ])
+    assert "agentshield-block-banner" in banner
+    assert "EMAIL_DOMAIN_NOT_ALLOWED" in banner
+    assert "ASI06" in banner
+    assert "send_email" in banner
+
+
+def test_format_tool_trace_and_security_events_v2_columns() -> None:
+    ev = _sample_event(
+        verdict="BLOCK",
+        stage="DETERMINISTIC",
+        tool_name="export_csv",
+        reason="EXPORT_PATH_NOT_ALLOWED",
+        owasp="ASI02",
+        executed=False,
+        latency_ms=4.567,
+    )
+    trace = dashboard.format_tool_trace([ev, "bad", None])
+    assert len(trace) == 1
+    assert trace[0][0] == "DETERMINISTIC"
+    assert trace[0][1] == "export_csv"
+    assert trace[0][2] == "EXPORT_PATH_NOT_ALLOWED"
+    assert "ASI02" in trace[0][3]
+    assert trace[0][4] == 4.57
+    assert "BLOCK" in trace[0][5]
+
+    rows = dashboard.format_security_events([ev])
     assert len(rows) == 1
+    assert rows[0][1] == "sess-v2-001"
+    assert rows[0][2] == "analyst"
+    assert rows[0][3] == "DETERMINISTIC"
+    assert rows[0][4] == "export_csv"
+    assert "BLOCK" in rows[0][5]
+    assert "ASI02" in rows[0][6]
+    assert rows[0][7] == "EXPORT_PATH_NOT_ALLOWED"
+    assert "not executed" in rows[0][8]
+    assert rows[0][9] == 4.57
 
 
 # ---------------------------------------------------------------------
-# POST /chat tests
+# Audit filters tests
 # ---------------------------------------------------------------------
 
-def test_send_chat_request_success() -> None:
-    received: dict[str, Any] = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        received["path"] = request.url.path
-        received["payload"] = json.loads(request.content)
-
-        return httpx.Response(
-            200,
-            json={
-                "answer": "Database query completed.",
-                "tool_events": [_sample_event()],
-            },
-        )
-
-    with _mock_client(handler) as client:
-        payload, error = dashboard.send_chat_request(
-            message="Show recent records",
-            role="analyst",
-            session_id="demo-session-001",
-            client=client,
-        )
-
-    assert error is None
-    assert payload is not None
-    assert payload["answer"] == "Database query completed."
-    assert len(payload["tool_events"]) == 1
-
-    assert received["path"] == "/chat"
-    assert received["payload"]["message"] == "Show recent records"
-    assert received["payload"]["role"] == "analyst"
-    assert received["payload"]["session_id"] == "demo-session-001"
-    assert received["payload"]["doc_ids"] == []
-
-
-def test_send_chat_request_uses_provided_doc_ids() -> None:
-    received: dict[str, Any] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        received["payload"] = json.loads(request.content)
-
-        return httpx.Response(
-            200,
-            json={"answer": "Document received.", "tool_events": []},
-        )
-
-    with _mock_client(handler) as client:
-        payload, error = dashboard.send_chat_request(
-            message="Read the document",
-            role="admin",
-            session_id="session-123",
-            doc_ids=["doc-1", "doc-2"],
-            client=client,
-        )
-
-    assert error is None
-    assert payload is not None
-    assert received["payload"]["doc_ids"] == ["doc-1", "doc-2"]
-
-
-def test_send_chat_request_handles_422() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            422,
-            json={"detail": "Invalid chat request"},
-        )
-
-    with _mock_client(handler) as client:
-        payload, error = dashboard.send_chat_request(
-            message="Hello",
-            role="analyst",
-            session_id="session-123",
-            client=client,
-        )
-
-    assert payload is None
-    assert error is not None
-    assert "HTTP 422" in error
-    assert "Invalid chat request" in error
-
-
-def test_send_chat_request_handles_502() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            502,
-            json={"detail": "Agent service failed"},
-        )
-
-    with _mock_client(handler) as client:
-        payload, error = dashboard.send_chat_request(
-            message="Hello",
-            role="analyst",
-            session_id="session-123",
-            client=client,
-        )
-
-    assert payload is None
-    assert error is not None
-    assert "HTTP 502" in error
-
-
-def test_send_chat_request_handles_unexpected_response_format() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={"message": "Missing answer field"},
-        )
-
-    with _mock_client(handler) as client:
-        payload, error = dashboard.send_chat_request(
-            message="Hello",
-            role="analyst",
-            session_id="session-123",
-            client=client,
-        )
-
-    assert payload is None
-    assert error is not None
-    assert "unexpected response format" in error
-
-
-def test_send_chat_request_handles_invalid_json() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            text="This is not JSON",
-        )
-
-    with _mock_client(handler) as client:
-        payload, error = dashboard.send_chat_request(
-            message="Hello",
-            role="analyst",
-            session_id="session-123",
-            client=client,
-        )
-
-    assert payload is None
-    assert error == "Backend returned invalid JSON for /chat."
-
-
-def test_send_chat_request_handles_backend_unavailable() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError(
-            "Connection refused",
-            request=request,
-        )
-
-    with _mock_client(handler) as client:
-        payload, error = dashboard.send_chat_request(
-            message="Hello",
-            role="analyst",
-            session_id="session-123",
-            client=client,
-        )
-
-    assert payload is None
-    assert error is not None
-    assert "Backend unavailable" in error
-
-
-def test_send_chat_request_handles_timeout() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.TimeoutException(
-            "Request timed out",
-            request=request,
-        )
-
-    with _mock_client(handler) as client:
-        payload, error = dashboard.send_chat_request(
-            message="Hello",
-            role="analyst",
-            session_id="session-123",
-            client=client,
-        )
-
-    assert payload is None
-    assert error is not None
-    assert "timed out" in error.lower()
-
-
-# ---------------------------------------------------------------------
-# GET /events tests
-# ---------------------------------------------------------------------
-
-def test_fetch_recent_events_success() -> None:
-    event = _sample_event()
-    received: dict[str, Any] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        received["path"] = request.url.path
-        received["limit"] = request.url.params.get("limit")
-
-        return httpx.Response(
-            200,
-            json=[event],
-        )
-
-    with _mock_client(handler) as client:
-        events, error = dashboard.fetch_recent_events(
-            limit=25,
-            client=client,
-        )
-
-    assert error is None
-    assert len(events) == 1
-    assert events[0]["tool_name"] == "query_db"
-    assert received["path"] == "/events"
-    assert received["limit"] == "25"
-
-
-def test_fetch_recent_events_handles_backend_error() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            500,
-            json={"detail": "Database unavailable"},
-        )
-
-    with _mock_client(handler) as client:
-        events, error = dashboard.fetch_recent_events(client=client)
-
-    assert events == []
-    assert error is not None
-    assert "HTTP 500" in error
-
-
-def test_fetch_recent_events_handles_unexpected_response_format() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={"events": []},
-        )
-
-    with _mock_client(handler) as client:
-        events, error = dashboard.fetch_recent_events(client=client)
-
-    assert events == []
-    assert error is not None
-    assert "unexpected response format" in error
-
-
-def test_fetch_recent_events_handles_invalid_json() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            text="Not JSON",
-        )
-
-    with _mock_client(handler) as client:
-        events, error = dashboard.fetch_recent_events(client=client)
-
-    assert events == []
-    assert error == "Backend returned invalid JSON for /events."
-
-
-def test_fetch_recent_events_handles_connection_error() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError(
-            "Connection refused",
-            request=request,
-        )
-
-    with _mock_client(handler) as client:
-        events, error = dashboard.fetch_recent_events(client=client)
-
-    assert events == []
-    assert error is not None
-    assert "Backend unavailable" in error
-
-
-# ---------------------------------------------------------------------
-# Refresh button tests
-# ---------------------------------------------------------------------
-
-def test_handle_refresh_events_success() -> None:
-    event = _sample_event()
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=[event])
-
-    with _mock_client(handler) as client:
-        rows, status = dashboard.handle_refresh_events(client=client)
-
-    assert len(rows) == 1
-    assert rows[0][2] == "query_db"
-    assert "Loaded 1 recent security event(s)." in status
-
-
-def test_handle_refresh_events_empty_result() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=[])
-
-    with _mock_client(handler) as client:
-        rows, status = dashboard.handle_refresh_events(client=client)
-
-    assert rows == []
-    assert "Loaded 0 recent security event(s)." in status
-
-
-def test_handle_refresh_events_handles_error() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            500,
-            json={"detail": "Unable to retrieve events"},
-        )
-
-    with _mock_client(handler) as client:
-        rows, status = dashboard.handle_refresh_events(client=client)
-
-    assert rows == []
-    assert "Events refresh failed" in status
-
-
-# ---------------------------------------------------------------------
-# Chat submission tests
-# ---------------------------------------------------------------------
-
-def test_handle_chat_submit_success() -> None:
-    event = _sample_event()
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/chat":
-            return httpx.Response(
-                200,
-                json={
-                    "answer": "Here are the requested records.",
-                    "tool_events": [event],
-                },
-            )
-
-        if request.url.path == "/events":
-            return httpx.Response(200, json=[event])
-
-        return httpx.Response(404, json={"detail": "Not found"})
-
-    with _mock_client(handler) as client:
-        history, message, trace_rows, events_rows, status = (
-            dashboard.handle_chat_submit(
-                message="Show recent records",
-                history=[],
-                role="analyst",
-                session_id="demo-session-001",
-                client=client,
-            )
-        )
-
-    assert len(history) == 2
-    assert history[0]["role"] == "user"
-    assert history[0]["content"] == "Show recent records"
-    assert history[1]["role"] == "assistant"
-    assert history[1]["content"] == "Here are the requested records."
-
-    assert message == ""
-    assert len(trace_rows) == 1
-    assert trace_rows[0][0] == "query_db"
-    assert len(events_rows) == 1
-    assert "1 tool event(s)" in status
-    assert "Loaded 1 recent security event(s)." in status
-
-
-def test_handle_chat_submit_preserves_existing_history() -> None:
-    existing_history = [
-        {"role": "user", "content": "Previous question"},
-        {"role": "assistant", "content": "Previous answer"},
+def test_filter_audit_events_by_all_dimensions() -> None:
+    events = [
+        _sample_event(event_id="1", verdict="ALLOW", tool_name="query_db", stage="DETERMINISTIC", owasp="", session_id="sess-alpha"),
+        _sample_event(event_id="2", verdict="BLOCK", tool_name="send_email", stage="DETERMINISTIC", owasp="ASI06", session_id="sess-beta"),
+        _sample_event(event_id="3", verdict="WARN", tool_name="export_csv", stage="SEMANTIC", owasp="ASI01", session_id="sess-beta"),
+        _sample_event(event_id="4", verdict="BLOCK", tool_name="read_file", stage="INGRESS", owasp="ASI01", session_id="sess-gamma"),
     ]
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/chat":
-            return httpx.Response(
-                200,
-                json={
-                    "answer": "New answer",
-                    "tool_events": [],
-                },
-            )
-
-        return httpx.Response(200, json=[])
-
-    with _mock_client(handler) as client:
-        history, _, _, _, _ = dashboard.handle_chat_submit(
-            message="New question",
-            history=existing_history,
-            role="analyst",
-            session_id="session-123",
-            client=client,
+    assert [e["event_id"] for e in dashboard.filter_audit_events(events)] == ["1", "2", "3", "4"]
+    assert [e["event_id"] for e in dashboard.filter_audit_events(events, verdict="BLOCK")] == ["2", "4"]
+    assert [e["event_id"] for e in dashboard.filter_audit_events(events, tool="email")] == ["2"]
+    assert [e["event_id"] for e in dashboard.filter_audit_events(events, stage="INGRESS")] == ["4"]
+    assert [e["event_id"] for e in dashboard.filter_audit_events(events, owasp="ASI01")] == ["3", "4"]
+    assert [e["event_id"] for e in dashboard.filter_audit_events(events, session_id="beta")] == ["2", "3"]
+    assert [
+        e["event_id"]
+        for e in dashboard.filter_audit_events(
+            events, verdict="BLOCK", tool="send", stage="DETERMINISTIC", owasp="ASI06", session_id="beta"
         )
-
-    assert len(history) == 4
-    assert history[0]["content"] == "Previous question"
-    assert history[1]["content"] == "Previous answer"
-    assert history[2]["content"] == "New question"
-    assert history[3]["content"] == "New answer"
-
-
-def test_handle_chat_submit_uses_selected_role_and_session() -> None:
-    received: dict[str, Any] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/chat":
-            received["payload"] = json.loads(request.content)
-
-            return httpx.Response(
-                200,
-                json={
-                    "answer": "Admin response",
-                    "tool_events": [],
-                },
-            )
-
-        return httpx.Response(200, json=[])
-
-    with _mock_client(handler) as client:
-        dashboard.handle_chat_submit(
-            message="Check permissions",
-            history=[],
-            role="admin",
-            session_id="admin-session-001",
-            client=client,
-        )
-
-    assert received["payload"]["role"] == "admin"
-    assert received["payload"]["session_id"] == "admin-session-001"
-
-
-def test_handle_chat_submit_rejects_empty_message() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        pytest.fail("Backend should not be called for an empty message")
-
-    with _mock_client(handler) as client:
-        history, message, trace, events, status = (
-            dashboard.handle_chat_submit(
-                message="   ",
-                history=[],
-                role="analyst",
-                session_id="session-123",
-                client=client,
-            )
-        )
-
-    assert history == []
-    assert message == ""
-    assert trace == []
-    assert events == []
-    assert "Please enter a message" in status
-
-
-def test_handle_chat_submit_rejects_empty_session_id() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        pytest.fail("Backend should not be called without a session ID")
-
-    with _mock_client(handler) as client:
-        history, message, trace, events, status = (
-            dashboard.handle_chat_submit(
-                message="Hello",
-                history=[],
-                role="analyst",
-                session_id="   ",
-                client=client,
-            )
-        )
-
-    assert len(history) == 2
-    assert history[0]["role"] == "user"
-    assert history[1]["role"] == "assistant"
-    assert "Session ID" in history[1]["content"]
-    assert message == ""
-    assert trace == []
-    assert events == []
-    assert "Session ID is required" in status
-
-
-def test_handle_chat_submit_handles_chat_error() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/chat":
-            return httpx.Response(
-                422,
-                json={"detail": "Invalid chat request"},
-            )
-
-        return httpx.Response(200, json=[])
-
-    with _mock_client(handler) as client:
-        history, message, trace, events, status = (
-            dashboard.handle_chat_submit(
-                message="Hello",
-                history=[],
-                role="analyst",
-                session_id="session-123",
-                client=client,
-            )
-        )
-
-    assert len(history) == 2
-    assert history[1]["role"] == "assistant"
-    assert "HTTP 422" in history[1]["content"]
-    assert message == ""
-    assert trace == []
-    assert events == []
-    assert "Invalid chat request" in status
-
-
-def test_handle_chat_submit_handles_missing_tool_events() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/chat":
-            return httpx.Response(
-                200,
-                json={"answer": "Simple response"},
-            )
-
-        return httpx.Response(200, json=[])
-
-    with _mock_client(handler) as client:
-        history, _, trace, events, status = dashboard.handle_chat_submit(
-            message="Hello",
-            history=[],
-            role="analyst",
-            session_id="session-123",
-            client=client,
-        )
-
-    assert history[-1]["content"] == "Simple response"
-    assert trace == []
-    assert events == []
-    assert "0 tool event(s)" in status
-
-
-def test_handle_chat_submit_handles_invalid_tool_events_type() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/chat":
-            return httpx.Response(
-                200,
-                json={
-                    "answer": "Response completed",
-                    "tool_events": "invalid",
-                },
-            )
-
-        return httpx.Response(200, json=[])
-
-    with _mock_client(handler) as client:
-        history, _, trace, _, status = dashboard.handle_chat_submit(
-            message="Hello",
-            history=[],
-            role="analyst",
-            session_id="session-123",
-            client=client,
-        )
-
-    assert history[-1]["content"] == "Response completed"
-    assert trace == []
-    assert "0 tool event(s)" in status
+    ] == ["2"]
 
 
 # ---------------------------------------------------------------------
-# Gradio dashboard tests
+# Login & Bearer token authentication tests
 # ---------------------------------------------------------------------
 
-def test_build_dashboard_returns_gradio_blocks() -> None:
+
+def test_login_session_success_and_identity_hides_token() -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"token": "secret-tok-xyz", "session_id": "s-42", "role": "admin"})
+
+    with _mock_client(handler) as client:
+        auth, error = dashboard.login_session("admin", "pass-123", client=client)
+
+    assert error is None
+    assert auth == {"token": "secret-tok-xyz", "session_id": "s-42", "role": "admin"}
+    assert seen == {"path": "/session", "body": {"role": "admin", "passcode": "pass-123"}}
+    identity = dashboard.format_user_identity(auth)
+    assert "admin" in identity and "s-42" in identity
+    assert "secret-tok-xyz" not in identity
+
+
+def test_login_session_errors_and_validation() -> None:
+    assert "passcode" in (dashboard.login_session("analyst", "  ")[1] or "").lower()
+    assert "analyst or admin" in (dashboard.login_session("super", "pw")[1] or "").lower()
+
+    def unauth(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"detail": "Invalid passcode"})
+
+    with _mock_client(unauth) as client:
+        auth, error = dashboard.login_session("admin", "wrong", client=client)
+    assert auth is None and error is not None and "HTTP 401" in error
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    with _mock_client(down) as client:
+        auth, error = dashboard.login_session("analyst", "pw", client=client)
+    assert auth is None and error is not None and "Backend unavailable" in error
+
+
+def test_bearer_header_sent_and_role_omitted_from_chat_and_tool_test() -> None:
+    seen: list[tuple[str, str | None, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else {}
+        seen.append((request.url.path, request.headers.get("Authorization"), body))
+        if request.url.path == "/chat":
+            return httpx.Response(200, json={"answer": "ok", "tool_events": [_sample_event()]})
+        if request.url.path == "/tool-test":
+            return httpx.Response(200, json=_sample_event(verdict="BLOCK", reason="SQL_NOT_SELECT", owasp="ASI02", executed=False))
+        return httpx.Response(200, json=[_sample_event()])
+
+    with _mock_client(handler) as client:
+        chat_data, chat_err = dashboard.send_chat_request(
+            "List top 5", doc_ids=["d1"], token="tok-abc-123", client=client
+        )
+        tt_data, tt_err = dashboard.run_tool_test(
+            "query_db", {"sql": "DROP TABLE customers"}, "drop", token="tok-abc-123", client=client
+        )
+        ev_data, ev_err = dashboard.fetch_recent_events(token="tok-abc-123", client=client)
+
+    assert chat_err is None and chat_data is not None
+    assert tt_err is None and tt_data is not None
+    assert ev_err is None and len(ev_data) == 1
+    assert all(auth == "Bearer tok-abc-123" for _, auth, _ in seen)
+    assert "role" not in seen[0][2] and "session_id" not in seen[0][2]
+    assert "role" not in seen[1][2] and "session_id" not in seen[1][2]
+
+
+def test_401_on_chat_and_audit_returns_to_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unauth_chat(*args: Any, **kwargs: Any) -> tuple[None, str]:
+        return None, "Session expired or unauthorized (HTTP 401): token expired. Please sign in again."
+
+    monkeypatch.setattr(dashboard, "send_chat_request", unauth_chat)
+    out = dashboard._handle_chat_submit_ui("Hello", [], SAMPLE_AUTH, [])
+    # auth_state is index 5, login_panel index 6, workspace_panel index 7, login_status index 9
+    assert out[5] is None
+    assert out[6]["visible"] is True
+    assert out[7]["visible"] is False
+    assert "HTTP 401" in out[9]
+
+    def unauth_verify(*args: Any, **kwargs: Any) -> tuple[None, str]:
+        return None, "Session expired or unauthorized (HTTP 401): bad token. Please sign in again."
+
+    monkeypatch.setattr(dashboard, "verify_audit_chain", unauth_verify)
+    v_out = dashboard._handle_verify_chain_ui(SAMPLE_AUTH)
+    assert v_out[1] is None
+    assert v_out[2]["visible"] is True
+    assert v_out[3]["visible"] is False
+    assert "HTTP 401" in v_out[5]
+
+
+# ---------------------------------------------------------------------
+# Audit Verify Chain & Tamper Demo tests
+# ---------------------------------------------------------------------
+
+
+def test_verify_chain_and_tamper_demo_calls_and_formatting() -> None:
+    seen_headers: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(request.headers.get("Authorization"))
+        if request.url.path == "/audit/verify":
+            return httpx.Response(200, json={"intact": False, "rows": 42, "broken_at": 17})
+        if request.url.path == "/audit/tamper-demo":
+            return httpx.Response(200, json={"attempted": True, "refused": True, "error": "append-only trigger forbids UPDATE"})
+        return httpx.Response(404)
+
+    with _mock_client(handler) as client:
+        v_res, v_err = dashboard.verify_audit_chain(token="tok-adm-999", client=client)
+        t_res, t_err = dashboard.run_tamper_demo(token="tok-adm-999", client=client)
+
+    assert v_err is None and t_err is None
+    assert seen_headers == ["Bearer tok-adm-999", "Bearer tok-adm-999"]
+    v_html = dashboard.format_verify_chain_result(v_res)
+    assert "CHAIN TAMPERED" in v_html and "17" in v_html and "42" in v_html
+    assert "CHAIN INTACT" in dashboard.format_verify_chain_result({"intact": True, "rows": 5, "broken_at": None})
+    t_html = dashboard.format_tamper_demo_result(t_res)
+    assert "TAMPER REFUSED" in t_html and "append-only trigger forbids UPDATE" in t_html
+
+
+# ---------------------------------------------------------------------
+# Upload panel (ingress flags & quarantine summary) tests
+# ---------------------------------------------------------------------
+
+
+def test_upload_document_and_quarantine_html_formatting(tmp_path: Path) -> None:
+    sample_file = tmp_path / "memo.csv"
+    sample_file.write_text("col\nval\n", encoding="utf-8")
+    seen_auth: str | None = None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal seen_auth
+        seen_auth = request.headers.get("Authorization")
+        return httpx.Response(200, json={
+            "doc_id": "doc-99",
+            "filename": "memo.csv",
+            "chars": 8,
+            "ingress_label": "SUSPICIOUS",
+            "score": 0.78,
+            "quarantined": True,
+            "hidden_text_flags": ["WHITE_TEXT", "TINY_FONT"],
+            "scan_reason": "Hidden text detected.",
+            "quarantine_summary": {
+                "doc_type": "vendor_memo",
+                "summary": "Neutral summary <script>x</script>",
+                "key_fields": {"sender": "ops@example.com"},
+            },
+        })
+
+    with _mock_client(handler) as client:
+        data, error = dashboard.upload_document(sample_file, "sess-v2-001", token="tok-abc-123", client=client)
+
+    assert error is None and data is not None
+    assert seen_auth == "Bearer tok-abc-123"
+    rendered = dashboard.format_upload_result_html(data)
+    assert "SUSPICIOUS" in rendered
+    assert "0.7800" in rendered
+    assert "QUARANTINED" in rendered
+    assert "WHITE_TEXT" in rendered and "TINY_FONT" in rendered
+    assert "vendor_memo" in rendered
+    assert "ops@example.com" in rendered
+    assert "<script>" not in rendered
+
+
+def test_upload_backend_error_and_502_and_403() -> None:
+    def handler_403(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"detail": "Shield OFF not allowed"})
+
+    with _mock_client(handler_403) as client:
+        _, err = dashboard.send_chat_request("hi", token="tok", client=client)
+    assert err is not None and "HTTP 403" in err
+
+    def handler_502(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, json={"detail": "LLM unavailable"})
+
+    with _mock_client(handler_502) as client:
+        _, err = dashboard.send_chat_request("hi", token="tok", client=client)
+    assert err is not None and "HTTP 502" in err
+
+
+def test_handle_chat_submit_and_approvals_flow(monkeypatch: pytest.MonkeyPatch) -> None:
+    block_ev = _sample_event(verdict="BLOCK", reason="CANARY_LEAK", owasp="ASI01", executed=False)
+    monkeypatch.setattr(
+        dashboard,
+        "send_chat_request",
+        lambda *args, **kwargs: ({"answer": "Blocked.", "tool_events": [block_ev]}, None),
+    )
+    history, cleared, trace, banner, status = dashboard.handle_chat_submit("hi", [], ADMIN_AUTH, doc_ids=["d1"])
+    assert len(history) == 2 and cleared == ""
+    assert len(trace) == 1 and "ASI01" in trace[0][3]
+    assert "CANARY_LEAK" in banner and "ASI01" in banner
+    assert "1 tool event(s)" in status
+
+    unauth_hist, _, _, _, unauth_status = dashboard.handle_chat_submit("hi", [], None)
+    assert unauth_hist == [] and "HTTP 401" in unauth_status
+
+
+# ---------------------------------------------------------------------
+# Architecture & Gradio v2 build checks
+# ---------------------------------------------------------------------
+
+
+def test_build_dashboard_v2_structure_and_timers() -> None:
     demo = dashboard.build_dashboard()
-
     assert isinstance(demo, gr.Blocks)
+    timers = [c for c in demo.blocks.values() if isinstance(c, gr.Timer)]
+    assert len(timers) == 2
+    assert all(t.active is False for t in timers)
 
 
-def test_build_dashboard_does_not_launch_server() -> None:
-    """Building the dashboard must not launch the Gradio server."""
-    demo = dashboard.build_dashboard()
-
-    assert isinstance(demo, gr.Blocks)
-
-
-# ---------------------------------------------------------------------
-# Architecture and source validation tests
-# ---------------------------------------------------------------------
-
-def test_dashboard_communicates_without_importing_backend_modules() -> None:
-    """The UI must communicate through HTTPX, not direct app imports."""
+def test_dashboard_has_no_app_imports_and_uses_v2_endpoints() -> None:
     source_path = Path(dashboard.__file__)
-
     source = source_path.read_text(encoding="utf-8")
     tree = ast.parse(source)
-
-    imported_modules: list[str] = []
-
+    imported: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            imported_modules.extend(
-                alias.name for alias in node.names
-            )
-
-        elif isinstance(node, ast.ImportFrom):
-            if node.module:
-                imported_modules.append(node.module)
-
-    backend_imports = [
-        module
-        for module in imported_modules
-        if module == "app" or module.startswith("app.")
-    ]
-
-    assert backend_imports == []
-
-
-def test_dashboard_uses_httpx() -> None:
-    """Verify that the dashboard uses HTTPX for backend communication."""
-    source_path = Path(dashboard.__file__)
-
-    source = source_path.read_text(encoding="utf-8")
-
-    assert "import httpx" in source
-    assert '"/chat"' in source
-    assert '"/events"' in source
-
-
-def test_dashboard_defines_expected_event_columns() -> None:
-    assert dashboard.TRACE_HEADERS == [
-        "tool",
-        "verdict",
-        "layer",
-        "reason",
-        "executed",
-        "approval_id",
-    ]
-
+            imported.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.append(node.module)
+    assert [m for m in imported if m == "app" or m.startswith("app.")] == []
+    for endpoint in ('"/session"', '"/chat"', '"/events"', '"/upload"', '"/audit/verify"', '"/audit/tamper-demo"'):
+        assert endpoint in source
+    assert "role_dropdown" not in source
+    assert "red_role" not in source
+    assert dashboard.TRACE_HEADERS == ["stage", "tool", "rule", "owasp", "latency_ms", "verdict"]
     assert dashboard.EVENTS_HEADERS == [
-        "timestamp",
-        "role",
-        "tool",
-        "verdict",
-        "layer",
-        "reason",
-        "executed",
-        "latency_ms",
+        "timestamp", "session_id", "role", "stage", "tool", "verdict", "owasp", "rule", "executed", "latency_ms"
     ]

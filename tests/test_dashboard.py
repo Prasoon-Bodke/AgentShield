@@ -909,7 +909,7 @@ def test_metrics_tab_fetch_charts_ablation_and_errors() -> None:
     assert err is not None and "HTTP 404" in err
 
 
-def test_dashboard_main_hides_gradio_footer_links(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_dashboard_main_enables_settings_footer_link(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
 
     class _FakeDemo:
@@ -918,7 +918,18 @@ def test_dashboard_main_hides_gradio_footer_links(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(dashboard, "build_dashboard", lambda: _FakeDemo())
     dashboard.main()
-    assert captured["footer_links"] == []
+    assert captured["footer_links"] == ["settings"]
+
+
+def test_custom_css_supports_light_and_dark_mode_contrast() -> None:
+    css = dashboard.CUSTOM_CSS
+    assert ".dark .agentshield-user-bar" in css
+    assert ".dark .agentshield-role-hint" in css
+    assert ".dark .agentshield-sbs-col" in css
+    assert ".dark .agentshield-quarantine-box" in css
+    assert ".agentshield-user-bar b" in css
+    assert ".agentshield-role-hint code" in css
+    assert "color:#0f172a" in css
 
 
 def test_dashboard_header_omits_badge_legend() -> None:

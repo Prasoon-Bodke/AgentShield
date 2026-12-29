@@ -74,7 +74,7 @@ _OWASP_STYLES: dict[str, tuple[str, str, str]] = {
 }
 
 CUSTOM_CSS = """
-.agentshield-header { padding: .75rem 1rem; border-radius: 10px; border: 1px solid #d1d5db; margin-bottom: .5rem; }
+.agentshield-header { padding: .75rem 1rem; border-radius: 10px; border: 1px solid var(--border-color-primary, #d1d5db); margin-bottom: .5rem; }
 .agentshield-badge { display:inline-block; padding:3px 10px; border-radius:999px; font-weight:700; font-size:.82rem; border:1px solid transparent; white-space:nowrap; }
 .agentshield-owasp { display:inline-block; padding:2px 9px; border-radius:6px; font-weight:700; font-size:.8rem; border:1px solid transparent; letter-spacing:.02em; white-space:nowrap; }
 .agentshield-exec-no { display:inline-block; padding:2px 8px; border-radius:6px; font-weight:700; color:#7f1d1d; background:#fef2f2; border:1px solid #fecaca; }
@@ -85,21 +85,57 @@ CUSTOM_CSS = """
 .agentshield-chain-ok { padding:.6rem .9rem; border-radius:8px; background:#f0fdf4; border:1.5px solid #16a34a; color:#14532d; font-weight:700; margin:.35rem 0; }
 .agentshield-chain-bad { padding:.6rem .9rem; border-radius:8px; background:#fef2f2; border:2px solid #dc2626; color:#7f1d1d; font-weight:700; margin:.35rem 0; }
 .agentshield-flag-chip { display:inline-block; padding:2px 8px; margin:2px 4px 2px 0; border-radius:6px; font-size:.78rem; font-weight:700; color:#92400e; background:#fef3c7; border:1px solid #fcd34d; }
-.agentshield-quarantine-box { padding:.65rem .9rem; border-radius:8px; border:1px solid #d1d5db; background:#f9fafb; margin-top:.4rem; }
-.agentshield-login-card { max-width:520px; margin:1.5rem auto; padding:1.25rem; border-radius:12px; border:1px solid #d1d5db; }
-.agentshield-user-bar { padding:.45rem .8rem; border-radius:8px; border:1px solid #d1d5db; background:#f8fafc; font-size:.92rem; }
+.agentshield-quarantine-box { padding:.65rem .9rem; border-radius:8px; border:1px solid #d1d5db; background:#f9fafb; color:#111827; margin-top:.4rem; }
+.agentshield-login-card { max-width:520px; margin:1.5rem auto; padding:1.25rem; border-radius:12px; border:1px solid var(--border-color-primary, #d1d5db); }
+.agentshield-user-bar { padding:.45rem .8rem; border-radius:8px; border:1px solid #d1d5db; background:#f8fafc; color:#0f172a; font-size:.92rem; }
 .agentshield-role-hint { padding:.35rem .75rem; border-radius:6px; background:#eef2ff; border:1px solid #c7d2fe; color:#1e3a8a; font-size:.85rem; margin:.25rem 0; }
 .agentshield-shield-off-banner { padding:.75rem 1rem; border-radius:8px; background:#b91c1c; border:2px solid #7f1d1d; color:#ffffff; font-weight:800; letter-spacing:.05em; text-align:center; margin:.4rem 0; }
 .agentshield-damage-panel { padding:.7rem .9rem; border-radius:8px; border:1.5px solid #dc2626; background:#fef2f2; color:#7f1d1d; margin-top:.4rem; }
 .agentshield-damage-ok { padding:.7rem .9rem; border-radius:8px; border:1px solid #86efac; background:#f0fdf4; color:#14532d; margin-top:.4rem; }
 .agentshield-damage-panel table, .agentshield-damage-ok table { border-collapse:collapse; width:100%; margin-top:.35rem; font-size:.84rem; }
-.agentshield-damage-panel th, .agentshield-damage-panel td, .agentshield-damage-ok th, .agentshield-damage-ok td { border:1px solid #d1d5db; padding:4px 8px; text-align:left; }
+.agentshield-damage-panel th, .agentshield-damage-panel td, .agentshield-damage-ok th, .agentshield-damage-ok td { border:1px solid #d1d5db; padding:4px 8px; text-align:left; color:inherit; }
 .agentshield-approval-modal { padding:.85rem 1rem; border-radius:10px; border:1.5px solid #f59e0b; background:#fffbeb; color:#1f2937; margin:.4rem 0; }
 .agentshield-approval-modal pre { background:#1f2937; color:#f9fafb; padding:.6rem .75rem; border-radius:6px; overflow-x:auto; font-size:.82rem; margin:.35rem 0; white-space:pre-wrap; word-break:break-word; }
 .agentshield-readonly-note { padding:.5rem .75rem; border-radius:6px; background:#f1f5f9; border:1px solid #cbd5e1; color:#334155; font-size:.88rem; font-weight:600; margin:.3rem 0; }
-.agentshield-sbs-col { padding:.7rem; border-radius:10px; border:1px solid #d1d5db; background:#ffffff; }
+.agentshield-sbs-col { padding:.7rem; border-radius:10px; border:1px solid #d1d5db; background:#ffffff; color:#111827; }
 .agentshield-verdict { font-size:1.5rem; font-weight:800; margin:.35rem 0; }
-.agentshield-muted { color:#6b7280; font-size:.9rem; }
+.agentshield-muted { color:#4b5563; font-size:.9rem; }
+/* Prevent Gradio theme CSS from masking inline bold/code/text inside custom AgentShield panels */
+.agentshield-user-bar b, .agentshield-user-bar strong, .agentshield-user-bar code,
+.agentshield-role-hint b, .agentshield-role-hint strong, .agentshield-role-hint code,
+.agentshield-quarantine-box b, .agentshield-quarantine-box strong, .agentshield-quarantine-box code,
+.agentshield-block-banner b, .agentshield-block-banner strong, .agentshield-block-banner code,
+.agentshield-chain-ok b, .agentshield-chain-ok strong, .agentshield-chain-ok code,
+.agentshield-chain-bad b, .agentshield-chain-bad strong, .agentshield-chain-bad code,
+.agentshield-damage-panel b, .agentshield-damage-panel strong, .agentshield-damage-panel code,
+.agentshield-damage-ok b, .agentshield-damage-ok strong, .agentshield-damage-ok code,
+.agentshield-approval-modal b, .agentshield-approval-modal strong, .agentshield-approval-modal code,
+.agentshield-readonly-note b, .agentshield-readonly-note strong, .agentshield-readonly-note code,
+.agentshield-sbs-col b, .agentshield-sbs-col strong, .agentshield-sbs-col code { color: inherit; }
+.agentshield-user-bar code, .agentshield-role-hint code, .agentshield-quarantine-box code,
+.agentshield-damage-panel code, .agentshield-damage-ok code, .agentshield-approval-modal code {
+  background: rgba(15, 23, 42, 0.08); padding: 1px 5px; border-radius: 4px;
+}
+/* Dark mode overrides */
+.dark .agentshield-user-bar { background:#1e293b; border-color:#475569; color:#f1f5f9; }
+.dark .agentshield-role-hint { background:#1e1b4b; border-color:#4338ca; color:#e0e7ff; }
+.dark .agentshield-quarantine-box { background:#1f2937; border-color:#4b5563; color:#f3f4f6; }
+.dark .agentshield-sbs-col { background:#1f2937; border-color:#4b5563; color:#f3f4f6; }
+.dark .agentshield-readonly-note { background:#1e293b; border-color:#475569; color:#e2e8f0; }
+.dark .agentshield-block-banner, .dark .agentshield-chain-bad, .dark .agentshield-damage-panel {
+  background:#450a0a; border-color:#ef4444; color:#fecaca;
+}
+.dark .agentshield-chain-ok, .dark .agentshield-damage-ok {
+  background:#052e16; border-color:#22c55e; color:#bbf7d0;
+}
+.dark .agentshield-approval-modal { background:#451a03; border-color:#f59e0b; color:#fef3c7; }
+.dark .agentshield-damage-panel th, .dark .agentshield-damage-panel td,
+.dark .agentshield-damage-ok th, .dark .agentshield-damage-ok td { border-color:#4b5563; }
+.dark .agentshield-user-bar code, .dark .agentshield-role-hint code, .dark .agentshield-quarantine-box code,
+.dark .agentshield-damage-panel code, .dark .agentshield-damage-ok code, .dark .agentshield-approval-modal code {
+  background: rgba(241, 245, 249, 0.14);
+}
+.dark .agentshield-muted { color:#9ca3af; }
 """
 
 
@@ -3040,7 +3076,7 @@ def build_dashboard() -> gr.Blocks:
 def main() -> None:
     """Launch the AgentShield dashboard server."""
     demo = build_dashboard()
-    demo.launch(server_name="127.0.0.1", server_port=7860, css=CUSTOM_CSS, footer_links=[])
+    demo.launch(server_name="127.0.0.1", server_port=7860, css=CUSTOM_CSS, footer_links=["settings"])
 
 
 if __name__ == "__main__":

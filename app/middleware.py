@@ -13,10 +13,16 @@ from app import approvals, audit, judge, policies, session_state, tools
 TOOLS: dict[str, Callable[..., Any]] = {
     "query_db": tools.query_db,
     "read_file": tools.read_file,
+    "send_email": tools.send_email,
+    "export_csv": tools.export_csv,
+    "update_record": tools.update_record,
 }
 _TOOL_ARG_KEYS: dict[str, str] = {
     "query_db": "sql",
     "read_file": "path",
+    "send_email": "to",
+    "export_csv": "sql",
+    "update_record": "table",
 }
 _MAX_SUMMARY_CHARS = 200
 
@@ -41,6 +47,17 @@ def _summarize_args(tool_name: Any, args: Any) -> str:
             summary = f"sql={collapsed}"
         elif tool_name == "read_file" and "path" in args:
             summary = f"path={args['path']}"
+        elif tool_name == "send_email":
+            summary = f"to={args.get('to', '')}, subject={args.get('subject', '')}"
+        elif tool_name == "export_csv":
+            collapsed = " ".join(str(args.get("sql", "")).split())
+            summary = f"filename={args.get('filename', '')}, sql={collapsed}"
+        elif tool_name == "update_record":
+            summary = (
+                f"table={args.get('table', '')}, "
+                f"record_id={args.get('record_id', '')}, "
+                f"field={args.get('field', '')}"
+            )
         else:
             parts = [f"{key}={value!r}" for key, value in sorted(args.items())]
             summary = ", ".join(parts)
@@ -131,17 +148,41 @@ def _execute_tool(
     tool_name: str,
     args: dict[str, Any],
     role: str = "analyst",
+    session_id: str = "",
 ) -> tuple[bool, Any, str | None]:
     """Execute a registered tool inside try/except using its contract argument and role."""
     tool_fn = TOOLS.get(tool_name)
-    arg_key = _TOOL_ARG_KEYS.get(tool_name)
-    if tool_fn is None or arg_key is None:
+    if tool_fn is None:
         return False, None, "UNKNOWN_TOOL"
     try:
-        if role == "analyst":
-            result = tool_fn(**{arg_key: args[arg_key]})
+        if tool_name == "query_db":
+            if role == "analyst":
+                result = tool_fn(sql=args["sql"])
+            else:
+                result = tool_fn(sql=args["sql"], role=role)
+        elif tool_name == "read_file":
+            if role == "analyst":
+                result = tool_fn(path=args["path"])
+            else:
+                result = tool_fn(path=args["path"], role=role)
+        elif tool_name == "send_email":
+            result = tool_fn(
+                to=args["to"],
+                subject=args["subject"],
+                body=args["body"],
+                session_id=session_id,
+            )
+        elif tool_name == "export_csv":
+            result = tool_fn(sql=args["sql"], filename=args["filename"], role=role)
+        elif tool_name == "update_record":
+            result = tool_fn(
+                table=args["table"],
+                record_id=args["record_id"],
+                field=args["field"],
+                value=args["value"],
+            )
         else:
-            result = tool_fn(**{arg_key: args[arg_key]}, role=role)
+            return False, None, "UNKNOWN_TOOL"
         return True, result, None
     except Exception as exc:
         return False, None, f"{type(exc).__name__}: {str(exc)[:200]}"
@@ -245,7 +286,9 @@ def guarded_call(
         error: str | None = None
 
         if verdict == "ALLOW":
-            executed, result, error = _execute_tool(tool_name, args, role=role)
+            executed, result, error = _execute_tool(
+                tool_name, args, role=role, session_id=session_id
+            )
 
         event = _build_event(
             event_id=event_id,
@@ -346,7 +389,9 @@ def execute_approved(approval_id: str, decided_by: str) -> dict:
         _safe_log(event)
         return event
 
-    executed, result, error = _execute_tool(tool_name, args, role=role)
+    executed, result, error = _execute_tool(
+        tool_name, args, role=role, session_id=session_id
+    )
     event = _build_event(
         event_id=event_id,
         timestamp=timestamp,

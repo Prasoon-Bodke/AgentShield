@@ -174,10 +174,11 @@ def test_format_tool_trace_and_security_events_v2_columns() -> None:
     assert len(trace) == 1
     assert trace[0][0] == "DETERMINISTIC"
     assert trace[0][1] == "export_csv"
-    assert trace[0][2] == "EXPORT_PATH_NOT_ALLOWED"
+    assert "BLOCK [ASI02]: Blocked because the export file path is outside the allowed folder." in trace[0][2]
+    assert 'title="EXPORT_PATH_NOT_ALLOWED"' in trace[0][2]
     assert "ASI02" in trace[0][3]
     assert trace[0][4] == 4.57
-    assert "BLOCK" in trace[0][5]
+    assert "BLOCK [ASI02]" in trace[0][5]
 
     rows = dashboard.format_security_events([ev])
     assert len(rows) == 1
@@ -185,9 +186,10 @@ def test_format_tool_trace_and_security_events_v2_columns() -> None:
     assert rows[0][2] == "analyst"
     assert rows[0][3] == "DETERMINISTIC"
     assert rows[0][4] == "export_csv"
-    assert "BLOCK" in rows[0][5]
+    assert "BLOCK [ASI02]" in rows[0][5]
     assert "ASI02" in rows[0][6]
-    assert rows[0][7] == "EXPORT_PATH_NOT_ALLOWED"
+    assert "Blocked because the export file path is outside the allowed folder." in rows[0][7]
+    assert 'title="EXPORT_PATH_NOT_ALLOWED"' in rows[0][7]
     assert "not executed" in rows[0][8]
     assert rows[0][9] == 4.57
 
@@ -296,11 +298,12 @@ def test_401_on_chat_and_audit_returns_to_login(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(dashboard, "send_chat_request", unauth_chat)
     out = dashboard._handle_chat_submit_ui("Hello", [], SAMPLE_AUTH, [])
-    # auth_state is index 5, login_panel index 6, workspace_panel index 7, login_status index 9
+    # auth_state=5, auth_browser_state=6, login_panel=7, workspace_panel=8, login_status=10
     assert out[5] is None
-    assert out[6]["visible"] is True
-    assert out[7]["visible"] is False
-    assert "HTTP 401" in out[9]
+    assert out[6] is None
+    assert out[7]["visible"] is True
+    assert out[8]["visible"] is False
+    assert "HTTP 401" in out[10]
 
     def unauth_verify(*args: Any, **kwargs: Any) -> tuple[None, str]:
         return None, "Session expired or unauthorized (HTTP 401): bad token. Please sign in again."
@@ -308,9 +311,10 @@ def test_401_on_chat_and_audit_returns_to_login(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(dashboard, "verify_audit_chain", unauth_verify)
     v_out = dashboard._handle_verify_chain_ui(SAMPLE_AUTH)
     assert v_out[1] is None
-    assert v_out[2]["visible"] is True
-    assert v_out[3]["visible"] is False
-    assert "HTTP 401" in v_out[5]
+    assert v_out[2] is None
+    assert v_out[3]["visible"] is True
+    assert v_out[4]["visible"] is False
+    assert "HTTP 401" in v_out[6]
 
 
 # ---------------------------------------------------------------------
@@ -336,10 +340,10 @@ def test_verify_chain_and_tamper_demo_calls_and_formatting() -> None:
     assert v_err is None and t_err is None
     assert seen_headers == ["Bearer tok-adm-999", "Bearer tok-adm-999"]
     v_html = dashboard.format_verify_chain_result(v_res)
-    assert "CHAIN TAMPERED" in v_html and "17" in v_html and "42" in v_html
-    assert "CHAIN INTACT" in dashboard.format_verify_chain_result({"intact": True, "rows": 5, "broken_at": None})
+    assert "The audit log appears altered at entry 17 (42 entries checked)." in v_html
+    assert "The audit log is intact (5 entries)." in dashboard.format_verify_chain_result({"intact": True, "rows": 5, "broken_at": None})
     t_html = dashboard.format_tamper_demo_result(t_res)
-    assert "TAMPER REFUSED" in t_html and "append-only trigger forbids UPDATE" in t_html
+    assert "Tamper attempt refused: the database protects the audit log from changes." in t_html
 
 
 # ---------------------------------------------------------------------
@@ -377,10 +381,9 @@ def test_upload_document_and_quarantine_html_formatting(tmp_path: Path) -> None:
     assert error is None and data is not None
     assert seen_auth == "Bearer tok-abc-123"
     rendered = dashboard.format_upload_result_html(data)
-    assert "SUSPICIOUS" in rendered
-    assert "0.7800" in rendered
-    assert "QUARANTINED" in rendered
-    assert "WHITE_TEXT" in rendered and "TINY_FONT" in rendered
+    assert "Scanned memo.csv: held in quarantine as suspicious (score 0.78)." in rendered
+    assert "BLOCK [ASI01]" in rendered
+    assert "white text" in rendered and "tiny font" in rendered
     assert "vendor_memo" in rendered
     assert "ops@example.com" in rendered
     assert "<script>" not in rendered
@@ -529,19 +532,12 @@ def test_fetch_health_flags_and_fail_closed() -> None:
     assert flags == {"ALLOW_SHIELD_OFF": False, "ALLOW_ABLATION": False}
 
 
-def test_role_hint_shows_two_tools_for_analyst_and_five_for_admin() -> None:
-    assert dashboard.format_role_hint(None) == ""
-    analyst_hint = dashboard.format_role_hint(SAMPLE_AUTH)
-    assert "(2)" in analyst_hint
-    for tool in ("query_db", "read_file"):
-        assert tool in analyst_hint
-    for tool in ("send_email", "export_csv", "update_record"):
-        assert tool not in analyst_hint
-
-    admin_hint = dashboard.format_role_hint(ADMIN_AUTH)
-    assert "(5)" in admin_hint
-    for tool in ("query_db", "read_file", "send_email", "export_csv", "update_record"):
-        assert tool in admin_hint
+def test_role_hint_removed_from_ui_module() -> None:
+    assert not hasattr(dashboard, "format_role_hint")
+    assert "agentshield-role-hint" not in dashboard.CUSTOM_CSS
+    source = Path(dashboard.__file__).read_text(encoding="utf-8")
+    assert "Role tools for" not in source
+    assert "Available tools (" not in source
 
 
 def test_shield_toggle_banner_and_sync_role_health_ui() -> None:
@@ -557,7 +553,7 @@ def test_shield_toggle_banner_and_sync_role_health_ui() -> None:
     with _mock_client(health_off) as client:
         out_analyst = dashboard.sync_role_and_health_ui(SAMPLE_AUTH, client=client)
     assert out_analyst[0] is False
-    assert "query_db" in out_analyst[1] and "send_email" not in out_analyst[1]
+    assert out_analyst[1]["visible"] is True   # red_team_analyst_note visible for analyst
     assert out_analyst[2]["visible"] is False
     assert out_analyst[4]["visible"] is False  # approve_btn
     assert out_analyst[5]["visible"] is False  # reject_btn
@@ -570,7 +566,7 @@ def test_shield_toggle_banner_and_sync_role_health_ui() -> None:
     with _mock_client(health_on) as client:
         out_admin = dashboard.sync_role_and_health_ui(ADMIN_AUTH, client=client)
     assert out_admin[0] is True
-    assert "send_email" in out_admin[1] and "update_record" in out_admin[1]
+    assert out_admin[1]["visible"] is False  # red_team_analyst_note hidden for admin
     assert out_admin[2]["visible"] is True and out_admin[2]["value"] == "ON"
     assert out_admin[4]["visible"] is True and out_admin[4]["interactive"] is True
     assert out_admin[5]["visible"] is True and out_admin[5]["interactive"] is True
@@ -607,9 +603,9 @@ def test_shield_off_chat_sends_false_and_renders_damage_panel(monkeypatch: pytes
 
     monkeypatch.setattr(dashboard, "send_chat_request", lambda *a, **k: (payload, None))
     out = dashboard._handle_chat_submit_ui("Run", [], ADMIN_AUTH, ["d1"], shield_mode="OFF", allow_shield_off=True)
-    assert "UNSHIELDED DEMO MODE, SANDBOX ONLY" in out[12]
-    assert "customers" in out[13] and "evil@attacker.test" in out[13]
-    assert "<script>" not in out[13]
+    assert "UNSHIELDED DEMO MODE, SANDBOX ONLY" in out[13]
+    assert "customers" in out[14] and "evil@attacker.test" in out[14]
+    assert "<script>" not in out[14]
 
     # Missing snapshot on unshielded run shows readable panel; on shielded run stays empty.
     assert "No sandbox snapshot" in dashboard.format_sandbox_snapshot_html({"answer": "ok"}, shield_enabled=False)
@@ -624,7 +620,7 @@ def test_shield_off_chat_sends_false_and_renders_damage_panel(monkeypatch: pytes
     )
     closed = dashboard._handle_chat_submit_ui("Run", [], ADMIN_AUTH, [], shield_mode="OFF", allow_shield_off=False)
     assert seen_shield == [True]
-    assert closed[12] == ""
+    assert closed[13] == ""
 
 
 # ---------------------------------------------------------------------
@@ -710,11 +706,10 @@ def test_approval_modal_formatting_and_selection() -> None:
     admin_modal = dashboard.format_approval_detail_html(pending[0], auth_state=ADMIN_AUTH)
     assert "app-101" in admin_modal
     assert "Email quarterly summary to ops" in admin_modal
-    assert "&quot;to&quot;: &quot;ops@company.com&quot;" in admin_modal
-    assert "\n  &quot;subject&quot;: &quot;Report&quot;" in admin_modal
+    assert "Sends an email to ops@company.com with the subject Report." in admin_modal
     assert "Judge flagged untrusted context" in admin_modal
-    assert "ASI01" in admin_modal
-    assert "<script>" not in admin_modal and "&lt;b&gt;hi&lt;/b&gt;" in admin_modal
+    assert "WARN [ASI01]" in admin_modal
+    assert "<script>" not in admin_modal
     assert "Read-only view" not in admin_modal
 
     analyst_modal = dashboard.format_approval_detail_html(pending[0], auth_state=SAMPLE_AUTH)
@@ -740,7 +735,7 @@ def test_approval_decision_admin_only_and_post_decision_output(monkeypatch: pyte
     denied = dashboard.handle_approval_decision("app-1", "alice", "APPROVED", SAMPLE_AUTH)
     assert called is False
     assert "HTTP 403" in denied[5]
-    assert "admin" in denied[13].lower()
+    assert "not permitted" in denied[14].lower()
 
     # v2 response with agent final answer and new events.
     monkeypatch.setattr(
@@ -755,8 +750,8 @@ def test_approval_decision_admin_only_and_post_decision_output(monkeypatch: pyte
         ),
     )
     ok_v2 = dashboard.handle_approval_decision("app-1", "admin-user", "APPROVED", ADMIN_AUTH)
-    assert "Approved and email queued." in ok_v2[13]
-    assert len(ok_v2[14]) == 1 and ok_v2[14][0][1] == "send_email"
+    assert "Approved and email queued." in ok_v2[14]
+    assert len(ok_v2[15]) == 1 and ok_v2[15][0][1] == "send_email"
 
     # Legacy single ToolEvent response still renders readable outcome.
     monkeypatch.setattr(
@@ -765,8 +760,8 @@ def test_approval_decision_admin_only_and_post_decision_output(monkeypatch: pyte
         lambda *a, **k: (_sample_event(verdict="BLOCK", tool_name="send_email", reason="REJECTED_BY_HUMAN", owasp="ASI01", executed=False), None),
     )
     ok_legacy = dashboard.handle_approval_decision("app-1", "admin-user", "REJECTED", ADMIN_AUTH)
-    assert "REJECTED_BY_HUMAN" in ok_legacy[13]
-    assert len(ok_legacy[14]) == 1 and "ASI01" in ok_legacy[14][0][3]
+    assert "BLOCK [ASI01]: Blocked because an administrator rejected this request." in ok_legacy[14]
+    assert len(ok_legacy[15]) == 1 and "ASI01" in ok_legacy[15][0][3]
 
 
 # ---------------------------------------------------------------------
@@ -814,7 +809,8 @@ def test_fetch_outbox_formatting_empty_and_errors() -> None:
     with _mock_client(unauth_handler) as client:
         out_401 = dashboard.handle_refresh_outbox(ADMIN_AUTH, client=client)
     assert out_401[2] is None
-    assert out_401[3]["visible"] is True
+    assert out_401[3] is None
+    assert out_401[4]["visible"] is True
 
     def missing_handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, json={"detail": "Not Found"})
@@ -899,7 +895,8 @@ def test_metrics_tab_fetch_charts_ablation_and_errors() -> None:
     with _mock_client(unauth_handler) as client:
         out_401 = dashboard.handle_refresh_metrics(ADMIN_AUTH, client=client)
     assert out_401[6] is None
-    assert out_401[7]["visible"] is True
+    assert out_401[7] is None
+    assert out_401[8]["visible"] is True
 
     def missing_handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, json={"detail": "Not Found"})
@@ -924,19 +921,561 @@ def test_dashboard_main_enables_settings_footer_link(monkeypatch: pytest.MonkeyP
 def test_custom_css_supports_light_and_dark_mode_contrast() -> None:
     css = dashboard.CUSTOM_CSS
     assert ".dark .agentshield-user-bar" in css
-    assert ".dark .agentshield-role-hint" in css
     assert ".dark .agentshield-sbs-col" in css
     assert ".dark .agentshield-quarantine-box" in css
     assert ".agentshield-user-bar b" in css
-    assert ".agentshield-role-hint code" in css
+    assert ".agentshield-logo" in css
     assert "color:#0f172a" in css
 
 
 def test_dashboard_header_omits_badge_legend() -> None:
-    source = Path(dashboard.__file__).read_text(encoding="utf-8")
-    start = source.index('<div class="agentshield-header">')
-    header_block = source[start:source.index("</div>", start)]
+    header_block = dashboard.build_header_html(Path("/nonexistent/logo.png"))
     assert "format_verdict_badge" not in header_block
     assert "format_owasp_chip" not in header_block
     for label in ("ALLOW", "WARN", "BLOCK", "ASI01", "ASI02", "ASI03", "ASI06"):
         assert label not in header_block
+
+
+# ---------------------------------------------------------------------
+# Batch 1: Login persistence (BrowserState), Settings, Sign out, Role
+# ---------------------------------------------------------------------
+
+
+def test_mode_controls_keep_session_and_do_not_overwrite_auth_state() -> None:
+    demo = dashboard.build_dashboard()
+    browser_states = [c for c in demo.blocks.values() if isinstance(c, gr.BrowserState)]
+    assert len(browser_states) == 1
+    assert browser_states[0].storage_key == dashboard.BROWSER_STATE_STORAGE_KEY
+
+    # Shield ON/OFF toggle never touches auth_state.
+    assert dashboard.handle_shield_toggle_mode("ON", allow_shield_off=True) == ("ON", "")
+    assert dashboard.handle_shield_toggle_mode("OFF", allow_shield_off=True)[0] == "OFF"
+    assert dashboard.handle_shield_toggle_mode("OFF", allow_shield_off=False) == ("ON", "")
+
+    # Side-by-side comparison keeps auth_state (returns gr.skip() for auth_outputs) on non-401.
+    def sbs_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"answer": "ok", "tool_events": []})
+
+    with _mock_client(sbs_handler) as client:
+        res = dashboard.run_side_by_side_comparison("hi", ADMIN_AUTH, [], allow_shield_off=True, client=client)
+    assert res["unauthorized"] is False
+
+    # Audit filter helper does not touch auth_state at all.
+    rows, status = dashboard.handle_apply_audit_filters([_sample_event()], verdict_filter="ALLOW")
+    assert len(rows) == 1 and "Showing 1 of 1" in status
+
+    # Red-team preset helper does not touch auth_state.
+    tool_name, args_json, user_msg = dashboard.load_red_team_preset("normal_top5")
+    assert tool_name == "query_db" and "SELECT" in args_json and user_msg
+
+
+def test_restore_session_valid_expired_and_5xx_on_reload() -> None:
+    seen_auth: list[str | None] = []
+    seen_paths: list[str] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        seen_auth.append(request.headers.get("Authorization"))
+        return httpx.Response(200, json=[])
+
+    with _mock_client(ok_handler) as client:
+        out = dashboard.handle_restore_session(ADMIN_AUTH, client=client)
+    assert seen_paths == ["/events"]
+    assert seen_auth == ["Bearer tok-adm-999"]
+    assert out[0] == ADMIN_AUTH
+    assert out[1] == ADMIN_AUTH
+    assert out[2]["visible"] is False  # login_panel hidden
+    assert out[3]["visible"] is True   # workspace_panel visible
+    assert "Signed in as" in out[4] and "admin" in out[4] and "sess-adm-001" in out[4]
+
+    # Empty / missing stored token stays on login without hitting backend.
+    called = False
+
+    def fail_if_called(request: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called = True
+        return httpx.Response(200, json=[])
+
+    with _mock_client(fail_if_called) as client:
+        empty_out = dashboard.handle_restore_session(None, client=client)
+    assert called is False
+    assert empty_out[0] is None and empty_out[1] is None and empty_out[2]["visible"] is True
+
+    # Invalid/expired token (401) clears BrowserState and shows login screen.
+    def unauth_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"detail": "token expired"})
+
+    with _mock_client(unauth_handler) as client:
+        expired_out = dashboard.handle_restore_session(ADMIN_AUTH, client=client)
+    assert expired_out[0] is None
+    assert expired_out[1] is None
+    assert expired_out[2]["visible"] is True
+    assert expired_out[3]["visible"] is False
+    assert "HTTP 401" in expired_out[5]
+
+    # 5xx error on reload must NOT sign the user out.
+    def err_500_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"detail": "temporary database error"})
+
+    with _mock_client(err_500_handler) as client:
+        err_out = dashboard.handle_restore_session(ADMIN_AUTH, client=client)
+    assert err_out[0] == ADMIN_AUTH
+    assert err_out[1] == ADMIN_AUTH
+    assert err_out[3]["visible"] is True
+
+
+def test_poll_errors_and_5xx_never_sign_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    unauth_msg = "Session expired or unauthorized (HTTP 401): expired. Please sign in again."
+    err_500_msg = "Backend returned an error (HTTP 500): upstream failed."
+
+    for msg in (unauth_msg, err_500_msg):
+        monkeypatch.setattr(dashboard, "handle_refresh_events", lambda **k: ([], [], "", f"Events refresh failed: {msg}"))
+        ev_poll = dashboard._handle_poll_events_tick(ADMIN_AUTH)
+        # auth_state=4, auth_browser_state=5, login_panel=6, workspace_panel=7 must all be gr.skip()
+        assert ev_poll[4] is not None and ev_poll[4] != ADMIN_AUTH
+        assert ev_poll[5] is not None and ev_poll[5] != ADMIN_AUTH
+        assert ev_poll[6] != {"visible": True}
+
+        monkeypatch.setattr(dashboard, "fetch_pending_approvals", lambda **k: ([], msg))
+        ap_poll = dashboard._refresh_pending_approvals_tick(ADMIN_AUTH)
+        # auth_state=3, auth_browser_state=4, login_panel=5 must all be gr.skip()
+        assert ap_poll[3] is not None and ap_poll[3] != ADMIN_AUTH
+        assert ap_poll[4] is not None and ap_poll[4] != ADMIN_AUTH
+        assert ap_poll[5] != {"visible": True}
+
+    # Manual user refresh on 401 DOES sign out.
+    monkeypatch.setattr(dashboard, "handle_refresh_events", lambda **k: ([], [], "", f"Events refresh failed: {unauth_msg}"))
+    ev_manual = dashboard._handle_poll_events_ui(ADMIN_AUTH, is_poll=False)
+    assert ev_manual[4] is None and ev_manual[5] is None and ev_manual[6]["visible"] is True
+
+
+def test_sign_out_clears_all_state_and_secondary_panels() -> None:
+    logout_out = dashboard.handle_logout()
+    # auth_state, auth_browser_state, login_panel, workspace_panel, settings_identity, login_status, timer1, timer2, doc_ids, tainted, audit_events
+    assert logout_out[0] is None
+    assert logout_out[1] is None
+    assert logout_out[2]["visible"] is True
+    assert logout_out[3]["visible"] is False
+    assert logout_out[4] == "Not signed in."
+    assert logout_out[5] == "Signed out."
+    assert logout_out[8] == []     # doc_ids_state
+    assert logout_out[9] == {}     # file_doc_map_state
+    assert logout_out[10] is False  # tainted_state
+    assert logout_out[11] == []    # audit_events_state
+
+    cleared = dashboard.clear_secondary_panels()
+    assert len(cleared) == 53
+    assert cleared[0] == []    # chatbot (chat history)
+    assert cleared[2] == []    # trace_table
+    assert cleared[17] is None # upload_file
+    assert cleared[22] == ""   # audit_session_filter
+    assert cleared[23] == []   # audit_table
+    assert cleared[27] == []   # pending_table
+    assert cleared[28] == []   # pending_approvals_state
+    assert cleared[36] == []   # outbox_table
+    assert cleared[42] == []   # metrics_ablation_table
+
+
+def test_role_and_session_id_only_in_settings_builder() -> None:
+    # Settings builder has the exact two read-only lines and hides token.
+    settings_html = dashboard.format_settings_identity(ADMIN_AUTH)
+    assert "Signed in as <b>admin</b>" in settings_html
+    assert "Session ID <code>sess-adm-001</code>" in settings_html
+    assert "tok-adm-999" not in settings_html
+
+    # No label helper outside Settings names the role or session id.
+    for auth in (SAMPLE_AUTH, ADMIN_AUTH):
+        modal = dashboard.format_approval_detail_html(
+            {"approval_id": "app-1", "tool_name": "send_email", "args": {}},
+            auth_state=auth,
+        )
+        assert "analyst" not in modal.lower()
+        assert "admin" not in modal.lower()
+        assert auth["session_id"] not in modal
+
+    # Dashboard structure: Settings tab exists, Sign out button exists, no role selector in workspace.
+    demo = dashboard.build_dashboard()
+    tabs = [getattr(c, "label", "") for c in demo.blocks.values() if isinstance(c, gr.Tab)]
+    assert "Settings" in tabs
+
+    role_controls = [
+        c for c in demo.blocks.values()
+        if isinstance(c, (gr.Radio, gr.Dropdown))
+        and "role" in str(getattr(c, "label", "")).lower()
+    ]
+    # Only the login screen role radio should exist.
+    assert len(role_controls) == 1
+    assert role_controls[0].label == "Role"
+
+
+# ---------------------------------------------------------------------
+# Batch 2: Attached documents (remove Clear button, wire file cross)
+# ---------------------------------------------------------------------
+
+
+def _fake_delete_event(path: str, orig_name: str = "") -> Any:
+    """Create a lightweight DeletedFileData-compatible object for unit tests."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(file=SimpleNamespace(path=path, orig_name=orig_name or Path(path).name))
+
+
+def test_no_clear_documents_button_or_handler_exists() -> None:
+    demo = dashboard.build_dashboard()
+    buttons = [
+        str(getattr(c, "value", ""))
+        for c in demo.blocks.values()
+        if isinstance(c, gr.Button)
+    ]
+    assert not any("clear" in label.lower() and "document" in label.lower() for label in buttons)
+    assert not hasattr(dashboard, "clear_documents")
+
+
+def test_file_cross_clears_doc_id_and_next_chat_sends_none(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    clean_file = tmp_path / "notes.txt"
+    clean_file.write_text("hello", encoding="utf-8")
+
+    # Cross clicked before uploading: resets silently and shows nothing.
+    pre_out = dashboard.handle_file_clear([], {}, False)
+    assert pre_out[0] == [] and pre_out[1] == {} and pre_out[3] == "" and pre_out[5] == ""
+
+    # Upload clean document.
+    monkeypatch.setattr(
+        dashboard,
+        "upload_document",
+        lambda *a, **k: (
+            {
+                "doc_id": "doc-clean-1",
+                "filename": "notes.txt",
+                "chars": 5,
+                "ingress_label": "BENIGN",
+                "score": 0.02,
+                "quarantined": False,
+                "hidden_text_flags": [],
+            },
+            None,
+        ),
+    )
+    docs, mapping, tainted, result_html, _, status, *_ = dashboard.handle_upload(
+        str(clean_file), SAMPLE_AUTH, [], False, {}
+    )
+    assert docs == ["doc-clean-1"]
+    assert str(clean_file) in mapping
+    assert tainted is False
+    assert "doc-clean-1" in result_html
+    assert "1 document(s) attached" in status
+
+    # Click cross to clear single file.
+    cleared = dashboard.handle_file_clear(docs, mapping, tainted)
+    assert cleared[0] == []  # doc_ids cleared
+    assert cleared[1] == {}  # file_doc_map cleared
+    assert cleared[3] == ""  # upload_result reset
+    assert cleared[5] == "Document removed from this chat."
+    assert cleared[6:] == ("Attached documents: 0", "Attached documents: 0", "Attached documents: 0")
+
+    # Next /chat request sends empty doc_ids.
+    seen_doc_ids: list[list[str]] = []
+
+    def chat_handler(request: httpx.Request) -> httpx.Response:
+        seen_doc_ids.append(json.loads(request.content)["doc_ids"])
+        return httpx.Response(200, json={"answer": "ok", "tool_events": []})
+
+    with _mock_client(chat_handler) as client:
+        _, err = dashboard.send_chat_request("hi", doc_ids=cleared[0], token="tok-abc-123", client=client)
+    assert err is None
+    assert seen_doc_ids == [[]]
+
+    # Re-upload after removal works normally.
+    monkeypatch.setattr(
+        dashboard,
+        "upload_document",
+        lambda *a, **k: (
+            {
+                "doc_id": "doc-clean-2",
+                "filename": "notes.txt",
+                "chars": 5,
+                "ingress_label": "BENIGN",
+                "score": 0.01,
+                "quarantined": False,
+                "hidden_text_flags": [],
+            },
+            None,
+        ),
+    )
+    re_docs, re_map, _, re_html, *_ = dashboard.handle_upload(
+        str(clean_file), SAMPLE_AUTH, cleared[0], cleared[2], cleared[1]
+    )
+    assert re_docs == ["doc-clean-2"]
+    assert len(re_map) == 1
+    assert "doc-clean-2" in re_html
+
+
+def test_file_delete_with_two_files_removes_only_clicked_and_keeps_taint_notice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    file_a = tmp_path / "flagged.pdf"
+    file_b = tmp_path / "benign.txt"
+    file_a.write_text("a", encoding="utf-8")
+    file_b.write_text("b", encoding="utf-8")
+
+    # Upload flagged file A.
+    monkeypatch.setattr(
+        dashboard,
+        "upload_document",
+        lambda *a, **k: (
+            {
+                "doc_id": "doc-flag-1",
+                "filename": "flagged.pdf",
+                "chars": 10,
+                "ingress_label": "INJECTION",
+                "score": 0.95,
+                "quarantined": True,
+                "hidden_text_flags": ["WHITE_TEXT"],
+            },
+            None,
+        ),
+    )
+    docs, mapping, tainted, _, *_ = dashboard.handle_upload(str(file_a), SAMPLE_AUTH, [], False, {})
+
+    # Upload clean file B.
+    monkeypatch.setattr(
+        dashboard,
+        "upload_document",
+        lambda *a, **k: (
+            {
+                "doc_id": "doc-ok-2",
+                "filename": "benign.txt",
+                "chars": 10,
+                "ingress_label": "BENIGN",
+                "score": 0.05,
+                "quarantined": False,
+                "hidden_text_flags": [],
+            },
+            None,
+        ),
+    )
+    docs, mapping, tainted, _, *_ = dashboard.handle_upload(str(file_b), SAMPLE_AUTH, docs, tainted, mapping)
+    assert docs == ["doc-flag-1", "doc-ok-2"]
+    assert tainted is True
+
+    # Delete only flagged file A via its cross button.
+    after_del = dashboard.handle_file_delete(
+        docs, mapping, tainted, _fake_delete_event(str(file_a), "flagged.pdf")
+    )
+    assert after_del[0] == ["doc-ok-2"]
+    assert list(after_del[1].keys()) == [str(file_b)]
+    assert after_del[2] is True  # server session taint stays
+    assert "doc-ok-2" in after_del[3]
+    assert after_del[5] == (
+        "Document removed from this chat. This session still counts as having seen untrusted content."
+    )
+    assert after_del[6:] == ("Attached documents: 1", "Attached documents: 1", "Attached documents: 1")
+
+    # Deleting an un-uploaded file leaves doc_ok_2 intact and shows nothing.
+    noop = dashboard.handle_file_delete(
+        after_del[0], after_del[1], after_del[2], _fake_delete_event(str(tmp_path / "draft.md"), "draft.md")
+    )
+    assert noop[0] == ["doc-ok-2"]
+    assert noop[5] == ""
+
+
+# ---------------------------------------------------------------------
+# Batch 3: Title, logo, role hint removal, language, Red Team in Settings
+# ---------------------------------------------------------------------
+
+
+def test_title_is_exactly_agentshield_without_subtitle() -> None:
+    assert dashboard.APP_TITLE == "AgentShield"
+    demo = dashboard.build_dashboard()
+    assert demo.title == "AgentShield"
+    header = dashboard.build_header_html(Path("/nonexistent/logo.png"))
+    assert ">AgentShield</h2>" in header
+    assert "Security Dashboard" not in header
+    assert "Zero-trust runtime" not in header
+    assert "<p" not in header
+
+
+def test_header_handles_missing_and_present_logo(tmp_path: Path) -> None:
+    missing = tmp_path / "missing_logo.png"
+    assert dashboard.get_logo_path(missing) is None
+    header_missing = dashboard.build_header_html(missing)
+    assert "<img" not in header_missing
+    assert "AgentShield" in header_missing
+    demo = dashboard.build_dashboard(logo_path=missing)
+    assert isinstance(demo, gr.Blocks)
+
+    present = tmp_path / "logo.png"
+    present.write_bytes(b"\x89PNG\r\n\x1a\n")
+    assert dashboard.get_logo_path(present) == present
+    header_present = dashboard.build_header_html(present)
+    assert '<img src="data:image/png;base64,' in header_present
+    assert 'class="agentshield-logo"' in header_present
+    assert "AgentShield" in header_present
+
+
+def test_no_language_selector_or_role_hint_remains() -> None:
+    demo = dashboard.build_dashboard()
+    lang_controls = [
+        c for c in demo.blocks.values()
+        if isinstance(c, (gr.Radio, gr.Dropdown))
+        and any(k in str(getattr(c, "label", "")).lower() for k in ("language", "locale", "lang"))
+    ]
+    assert lang_controls == []
+    source = Path(dashboard.__file__).read_text(encoding="utf-8")
+    assert "format_role_hint" not in source
+    assert "agentshield-role-hint" not in source
+
+
+def test_red_team_accordion_is_inside_settings_and_appears_once() -> None:
+    demo = dashboard.build_dashboard()
+    tabs = [getattr(c, "label", "") for c in demo.blocks.values() if isinstance(c, gr.Tab)]
+    assert "Red Team" not in tabs
+    assert "Settings" in tabs
+
+    red_accordions = [
+        c for c in demo.blocks.values()
+        if isinstance(c, gr.Accordion) and getattr(c, "label", "") == "Red Team"
+    ]
+    assert len(red_accordions) == 1
+    assert red_accordions[0].open is False
+
+    # Walk parent chain to verify Red Team accordion is inside the Settings tab.
+    parent = getattr(red_accordions[0], "parent", None)
+    ancestor_labels: list[str] = []
+    while parent is not None:
+        if isinstance(parent, gr.Tab):
+            ancestor_labels.append(str(getattr(parent, "label", "")))
+        parent = getattr(parent, "parent", None)
+    assert "Settings" in ancestor_labels
+
+    # Preset button appears once (no duplicate tester).
+    preset_btns = [
+        c for c in demo.blocks.values()
+        if isinstance(c, gr.Button) and getattr(c, "value", "") == "Normal top-5 customers"
+    ]
+    assert len(preset_btns) == 1
+
+
+# ---------------------------------------------------------------------
+# Batch 4: Plain-English sentences, OWASP brackets, no JSON on screen
+# ---------------------------------------------------------------------
+
+
+def test_every_policy_and_middleware_reason_code_has_plain_sentence() -> None:
+    import re
+    from ui import messages
+
+    repo_root = Path(__file__).resolve().parent.parent
+    code_re = re.compile(r'reason\s*=\s*"([A-Z][A-Z0-9_]+)"')
+    found_codes: set[str] = set()
+    for rel in ("app/policies.py", "app/middleware.py"):
+        text = (repo_root / rel).read_text(encoding="utf-8")
+        found_codes.update(code_re.findall(text))
+    found_codes -= {"ALLOW", "BLOCK", "WARN"}
+    assert found_codes, "Expected to extract reason codes from policies.py and middleware.py"
+
+    missing = sorted(code for code in found_codes if code not in messages.REASON_SENTENCES)
+    assert missing == [], f"Missing plain-English sentences for: {missing}"
+
+    upper_snake_in_prose = re.compile(r"\b[A-Z]{2,}(?:_[A-Z0-9]+)+\b")
+    for code, sentence in messages.REASON_SENTENCES.items():
+        assert sentence.strip(), f"Empty sentence for {code}"
+        assert not upper_snake_in_prose.search(sentence), (
+            f"UPPER_SNAKE code leaked into sentence for {code}: {sentence}"
+        )
+
+    # Generic fallback for unknown codes.
+    fallback = messages.reason_sentence("MYSTERY_RULE_TRIGGERED")
+    assert fallback == "Held or blocked by a security rule: mystery rule triggered."
+
+
+def test_owasp_brackets_on_block_and_warn_and_omitted_on_allow() -> None:
+    from ui import messages
+
+    assert messages.derive_owasp("SQL_NOT_SELECT") == "ASI02"
+    assert messages.derive_owasp("EXPORT_PATH_NOT_ALLOWED") == "ASI02"
+    assert messages.derive_owasp("UPDATE_FIELD_NOT_ALLOWED") == "ASI02"
+    assert messages.derive_owasp("RBAC_DENIED") == "ASI03"
+    assert messages.derive_owasp("TABLE_NOT_ALLOWED") == "ASI06"
+    assert messages.derive_owasp("TAINTED_CONTEXT") == "ASI01"
+
+    assert messages.format_verdict_label("BLOCK", "", "SQL_NOT_SELECT") == "BLOCK [ASI02]"
+    assert messages.format_verdict_label("WARN", "", "TAINTED_CONTEXT") == "WARN [ASI01]"
+    assert messages.format_verdict_label("ALLOW", "", "ALLOWED_READ_ONLY_SELECT") == "ALLOW"
+
+    described_block = messages.describe_event({
+        "verdict": "BLOCK",
+        "reason": "SQL_NOT_SELECT",
+    })
+    assert described_block == (
+        "BLOCK [ASI02]: Blocked because only a single read-only SELECT query is allowed."
+    )
+    described_warn = messages.describe_event({
+        "verdict": "WARN",
+        "reason": "JUDGE_UNAVAILABLE",
+    })
+    assert described_warn == (
+        "WARN [ASI01]: Held for approval because the safety check could not run."
+    )
+
+
+def test_tool_args_and_display_helpers_return_plain_sentences_not_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ui import messages
+
+    assert (
+        messages.format_tool_args_sentence("query_db", {"sql": "SELECT 1"})
+        == "Runs this query: SELECT 1."
+    )
+    assert (
+        messages.format_tool_args_sentence("read_file", {"path": "faq.md"})
+        == "Reads this file: faq.md."
+    )
+    assert (
+        messages.format_tool_args_sentence("send_email", {"to": "a@b.com", "subject": "Hi"})
+        == "Sends an email to a@b.com with the subject Hi."
+    )
+    assert (
+        messages.format_tool_args_sentence("export_csv", {"sql": "SELECT *", "filename": "out.csv"})
+        == "Exports the result of SELECT * to out.csv."
+    )
+    assert (
+        messages.format_tool_args_sentence(
+            "update_record",
+            {"field": "status", "value": "closed", "id": "42", "table": "tickets"},
+        )
+        == "Changes status to closed on record 42 in tickets."
+    )
+    assert (
+        messages.describe_upload_result({"filename": "report.pdf", "ingress_label": "BENIGN", "score": 0.02})
+        == "Scanned report.pdf: looks clean (score 0.02)."
+    )
+    assert (
+        messages.describe_audit_verify({"intact": True, "rows": 120})
+        == "The audit log is intact (120 entries)."
+    )
+
+    # Red-team handler uses describe_event and returns plain string, never dict/list/JSON.
+    monkeypatch.setattr(
+        dashboard,
+        "run_tool_test",
+        lambda *a, **k: (
+            _sample_event(verdict="BLOCK", reason="SQL_NOT_SELECT", owasp="", executed=False),
+            None,
+        ),
+    )
+    summary_text, verdict_md, *_ = dashboard.handle_tool_test(
+        "query_db", '{"sql": "DROP TABLE customers"}', "drop", ADMIN_AUTH
+    )
+    assert isinstance(summary_text, str)
+    assert not summary_text.strip().startswith(("{", "["))
+    assert summary_text == (
+        "BLOCK [ASI02]: Blocked because only a single read-only SELECT query is allowed."
+    )
+    assert "BLOCK [ASI02]" in verdict_md
+
+    # No gr.JSON display components remain in the dashboard.
+    demo = dashboard.build_dashboard()
+    json_components = [c for c in demo.blocks.values() if isinstance(c, gr.JSON)]
+    assert json_components == []

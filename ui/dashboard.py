@@ -5,6 +5,7 @@ It intentionally does not import any app.* modules.
 """
 from __future__ import annotations
 
+import base64
 import html
 import json
 import mimetypes
@@ -17,10 +18,24 @@ import httpx
 import pandas as pd
 from dotenv import load_dotenv
 
+from ui.messages import (
+    derive_owasp,
+    describe_audit_verify,
+    describe_event,
+    describe_tamper_demo,
+    describe_upload_result,
+    format_tool_args_sentence,
+    format_verdict_label,
+    reason_sentence,
+)
+
 load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env")
 
+APP_TITLE = "AgentShield"
+LOGO_PATH = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 DEFAULT_LOGIN_ROLE = "analyst"
+BROWSER_STATE_STORAGE_KEY = "agentshield_auth"
 DEFAULT_EVENTS_LIMIT = 50
 LIVE_POLL_INTERVAL_SECONDS = 4.0
 APPROVAL_POLL_INTERVAL_SECONDS = 5.0
@@ -74,7 +89,8 @@ _OWASP_STYLES: dict[str, tuple[str, str, str]] = {
 }
 
 CUSTOM_CSS = """
-.agentshield-header { padding: .75rem 1rem; border-radius: 10px; border: 1px solid var(--border-color-primary, #d1d5db); margin-bottom: .5rem; }
+.agentshield-header { display:flex; align-items:center; gap:.65rem; padding:.75rem 1rem; border-radius:10px; border:1px solid var(--border-color-primary, #d1d5db); margin-bottom:.5rem; }
+.agentshield-logo { height:32px; width:32px; object-fit:contain; flex-shrink:0; border-radius:6px; }
 .agentshield-badge { display:inline-block; padding:3px 10px; border-radius:999px; font-weight:700; font-size:.82rem; border:1px solid transparent; white-space:nowrap; }
 .agentshield-owasp { display:inline-block; padding:2px 9px; border-radius:6px; font-weight:700; font-size:.8rem; border:1px solid transparent; letter-spacing:.02em; white-space:nowrap; }
 .agentshield-exec-no { display:inline-block; padding:2px 8px; border-radius:6px; font-weight:700; color:#7f1d1d; background:#fef2f2; border:1px solid #fecaca; }
@@ -88,7 +104,6 @@ CUSTOM_CSS = """
 .agentshield-quarantine-box { padding:.65rem .9rem; border-radius:8px; border:1px solid #d1d5db; background:#f9fafb; color:#111827; margin-top:.4rem; }
 .agentshield-login-card { max-width:520px; margin:1.5rem auto; padding:1.25rem; border-radius:12px; border:1px solid var(--border-color-primary, #d1d5db); }
 .agentshield-user-bar { padding:.45rem .8rem; border-radius:8px; border:1px solid #d1d5db; background:#f8fafc; color:#0f172a; font-size:.92rem; }
-.agentshield-role-hint { padding:.35rem .75rem; border-radius:6px; background:#eef2ff; border:1px solid #c7d2fe; color:#1e3a8a; font-size:.85rem; margin:.25rem 0; }
 .agentshield-shield-off-banner { padding:.75rem 1rem; border-radius:8px; background:#b91c1c; border:2px solid #7f1d1d; color:#ffffff; font-weight:800; letter-spacing:.05em; text-align:center; margin:.4rem 0; }
 .agentshield-damage-panel { padding:.7rem .9rem; border-radius:8px; border:1.5px solid #dc2626; background:#fef2f2; color:#7f1d1d; margin-top:.4rem; }
 .agentshield-damage-ok { padding:.7rem .9rem; border-radius:8px; border:1px solid #86efac; background:#f0fdf4; color:#14532d; margin-top:.4rem; }
@@ -102,7 +117,6 @@ CUSTOM_CSS = """
 .agentshield-muted { color:#4b5563; font-size:.9rem; }
 /* Prevent Gradio theme CSS from masking inline bold/code/text inside custom AgentShield panels */
 .agentshield-user-bar b, .agentshield-user-bar strong, .agentshield-user-bar code,
-.agentshield-role-hint b, .agentshield-role-hint strong, .agentshield-role-hint code,
 .agentshield-quarantine-box b, .agentshield-quarantine-box strong, .agentshield-quarantine-box code,
 .agentshield-block-banner b, .agentshield-block-banner strong, .agentshield-block-banner code,
 .agentshield-chain-ok b, .agentshield-chain-ok strong, .agentshield-chain-ok code,
@@ -112,13 +126,12 @@ CUSTOM_CSS = """
 .agentshield-approval-modal b, .agentshield-approval-modal strong, .agentshield-approval-modal code,
 .agentshield-readonly-note b, .agentshield-readonly-note strong, .agentshield-readonly-note code,
 .agentshield-sbs-col b, .agentshield-sbs-col strong, .agentshield-sbs-col code { color: inherit; }
-.agentshield-user-bar code, .agentshield-role-hint code, .agentshield-quarantine-box code,
+.agentshield-user-bar code, .agentshield-quarantine-box code,
 .agentshield-damage-panel code, .agentshield-damage-ok code, .agentshield-approval-modal code {
   background: rgba(15, 23, 42, 0.08); padding: 1px 5px; border-radius: 4px;
 }
 /* Dark mode overrides */
 .dark .agentshield-user-bar { background:#1e293b; border-color:#475569; color:#f1f5f9; }
-.dark .agentshield-role-hint { background:#1e1b4b; border-color:#4338ca; color:#e0e7ff; }
 .dark .agentshield-quarantine-box { background:#1f2937; border-color:#4b5563; color:#f3f4f6; }
 .dark .agentshield-sbs-col { background:#1f2937; border-color:#4b5563; color:#f3f4f6; }
 .dark .agentshield-readonly-note { background:#1e293b; border-color:#475569; color:#e2e8f0; }
@@ -131,7 +144,7 @@ CUSTOM_CSS = """
 .dark .agentshield-approval-modal { background:#451a03; border-color:#f59e0b; color:#fef3c7; }
 .dark .agentshield-damage-panel th, .dark .agentshield-damage-panel td,
 .dark .agentshield-damage-ok th, .dark .agentshield-damage-ok td { border-color:#4b5563; }
-.dark .agentshield-user-bar code, .dark .agentshield-role-hint code, .dark .agentshield-quarantine-box code,
+.dark .agentshield-user-bar code, .dark .agentshield-quarantine-box code,
 .dark .agentshield-damage-panel code, .dark .agentshield-damage-ok code, .dark .agentshield-approval-modal code {
   background: rgba(241, 245, 249, 0.14);
 }
@@ -188,18 +201,41 @@ def role_tools(auth_state: dict[str, Any] | None) -> tuple[str, ...]:
     return ()
 
 
-def format_role_hint(auth_state: dict[str, Any] | None) -> str:
-    """Render the role-specific tool list hint (2 tools for analyst, 5 for admin)."""
-    tools = role_tools(auth_state)
-    if not tools:
-        return ""
-    role = html.escape(str((auth_state or {}).get("role") or "").strip().lower())
-    chips = ", ".join(f"<code>{html.escape(name)}</code>" for name in tools)
+def get_logo_path(logo_path: Path | None = None) -> Path | None:
+    """Return the logo path when present on disk, or None if missing."""
+    candidate = Path(logo_path) if logo_path is not None else LOGO_PATH
+    try:
+        return candidate if candidate.is_file() else None
+    except OSError:
+        return None
+
+
+def build_header_html(logo_path: Path | None = None) -> str:
+    """Render the AgentShield header with an optional inline logo when assets/logo.png exists."""
+    resolved = get_logo_path(logo_path)
+    logo_html = ""
+    if resolved is not None:
+        try:
+            encoded = base64.b64encode(resolved.read_bytes()).decode("ascii")
+            mime = mimetypes.guess_type(resolved.name)[0] or "image/png"
+            logo_html = (
+                f'<img src="data:{mime};base64,{encoded}" '
+                f'alt="{html.escape(APP_TITLE)}" class="agentshield-logo" />'
+            )
+        except OSError:
+            logo_html = ""
     return (
-        '<div class="agentshield-role-hint">'
-        f"Role tools for <b>{role}</b> ({len(tools)}): {chips}"
+        '<div class="agentshield-header">'
+        f"{logo_html}"
+        f'<h2 style="margin:0;">{html.escape(APP_TITLE)}</h2>'
         "</div>"
     )
+
+
+def _browser_state_secret() -> str | None:
+    """Return optional BrowserState encryption key from env, or None for Gradio's random key."""
+    env_secret = os.getenv("BROWSER_STATE_SECRET", "").strip()
+    return env_secret or None
 
 
 def fetch_health_flags(
@@ -350,18 +386,18 @@ def sync_role_and_health_ui(
     api_url: str | None = None,
     client: httpx.Client | None = None,
 ) -> tuple[Any, ...]:
-    """Refresh role hints, admin approval controls, and ALLOW_SHIELD_OFF gating."""
+    """Refresh admin approval controls, Red Team note, and ALLOW_SHIELD_OFF gating."""
     signed_in = isinstance(auth_state, dict) and bool(auth_state.get("token"))
     if not signed_in:
         return (
             False,
-            "",
+            gr.update(visible=False),
             gr.update(visible=False, value="ON"),
             "",
             gr.update(visible=False, interactive=False),
             gr.update(visible=False, interactive=False),
             gr.update(visible=False, interactive=False),
-            gr.update(visible=True, value="Read-only: sign in as admin to approve or reject pending requests."),
+            gr.update(visible=True, value="Read-only view: approval actions are not enabled for this session."),
             "",
             gr.update(interactive=False),
             "",
@@ -376,7 +412,7 @@ def sync_role_and_health_ui(
     else:
         readonly_update = gr.update(
             visible=True,
-            value="Read-only view: only an **admin** session can approve or reject pending requests.",
+            value="Read-only view: approval actions are not enabled for this session.",
         )
 
     if allow_off:
@@ -392,7 +428,7 @@ def sync_role_and_health_ui(
 
     return (
         allow_off,
-        format_role_hint(auth_state),
+        gr.update(visible=not is_admin),
         gr.update(visible=allow_off, value="ON"),
         "",
         gr.update(visible=is_admin, interactive=is_admin),
@@ -406,9 +442,18 @@ def sync_role_and_health_ui(
 
 
 def clear_secondary_panels() -> tuple[Any, ...]:
-    """Reset chat damage, side-by-side, approval modal, and outbox panels on sign-out."""
+    """Reset chat, trace, uploads, audit, approvals, outbox, metrics, and overview panels on sign-out."""
+    empty_rate = build_metrics_rate_dataframe(None)
+    empty_lat = build_metrics_latency_dataframe(None)
+    empty_latency_df = build_latency_dataframe([])
     return (
+        [],    # chatbot
+        "",    # message_box
+        [],    # trace_table
+        "",    # block_banner_html
+        "Ready.",  # chat_status
         "",    # damage_panel_html
+        "Attached documents: 0",  # doc_count_md
         "",    # sbs_off_verdict
         "",    # sbs_off_answer
         "",    # sbs_off_damage
@@ -417,19 +462,50 @@ def clear_secondary_panels() -> tuple[Any, ...]:
         "",    # sbs_on_answer
         "",    # sbs_on_damage
         [],    # sbs_on_trace
-        "Enter a prompt to compare Shield OFF vs Shield ON.",
+        "Attached documents: 0",  # sbs_doc_count_md
+        "Enter a prompt to compare Shield OFF vs Shield ON.",  # sbs_status
+        None,  # upload_file
+        "",    # upload_result
+        _taint_badge(False),  # taint_status
+        "No document uploaded yet.",  # upload_status
+        "Attached documents: 0",  # upload_count
+        "",    # audit_session_filter
+        [],    # audit_table
+        "Click 'Refresh audit log' to load events.",  # audit_status
+        "",    # verify_chain_html
+        "",    # tamper_demo_html
+        [],    # pending_table
+        [],    # pending_approvals_state
         "",    # selected_approval_id
         "",    # approval_modal_html
+        "Pending approvals have not been loaded yet.",  # approval_status
+        "No approval decision submitted yet.",  # approval_verdict
         "",    # approval_final_answer_md
         [],    # approval_new_events_table
+        "",    # approval_event_json
         [],    # outbox_table
-        "Click 'Refresh outbox' to load simulated emails.",
+        "Click 'Refresh outbox' to load simulated emails.",  # outbox_status
+        "",    # red_event_json
+        "<div class='agentshield-verdict'>No test run yet</div>",  # red_verdict
+        empty_rate,  # metrics_rate_plot
+        empty_lat,   # metrics_latency_plot
+        [],    # metrics_ablation_table
+        [],    # metrics_layer_table
+        format_metrics_summary_md(None),  # metrics_summary_md
+        "Click 'Refresh metrics' to load evaluation results.",  # metrics_status
+        build_verdict_dataframe([]),  # verdict_plot
+        build_layer_dataframe([]),    # layer_plot
+        empty_latency_df,             # latency_table
+        build_latency_plot_dataframe(empty_latency_df),  # latency_plot
+        build_timeline_dataframe([]), # timeline_plot
+        [],    # blocked_warn_table
+        "Click 'Refresh overview' to load live metrics from /events.",  # overview_status
     )
 
 
 def is_unauthorized_error(error: str | None) -> bool:
     """Return True when a formatted backend error represents HTTP 401."""
-    return bool(error and "HTTP 401" in error)
+    return bool(error and "Session expired or unauthorized (HTTP 401)" in error)
 
 
 def extract_error_detail(response: httpx.Response) -> str:
@@ -516,15 +592,23 @@ def _event_stage(event: dict[str, Any]) -> str:
 
 
 def _event_owasp(event: dict[str, Any]) -> str:
-    """Read the OWASP Agentic ID from an event payload."""
-    return str(event.get("owasp") or "").strip().upper()
+    """Read the OWASP Agentic ID from an event payload, deriving from reason if missing."""
+    return derive_owasp(
+        event.get("reason") or event.get("approval_reason"),
+        event.get("owasp"),
+    )
 
 
-def format_verdict_badge(verdict: Any) -> str:
-    """Render a colored verdict chip (green ALLOW, amber WARN, red BLOCK)."""
-    label = str(verdict or "UNKNOWN").upper()
-    safe_label = html.escape(label)
-    fg, bg, border = _VERDICT_STYLES.get(label, ("#374151", "#f3f4f6", "#d1d5db"))
+def format_verdict_badge(
+    verdict: Any,
+    owasp: Any = "",
+    reason: Any = "",
+) -> str:
+    """Render a colored verdict chip with OWASP ID in brackets when applicable."""
+    raw_verdict = str(verdict or "UNKNOWN").upper()
+    display_label = format_verdict_label(raw_verdict, str(owasp or ""), str(reason or ""))
+    safe_label = html.escape(display_label)
+    fg, bg, border = _VERDICT_STYLES.get(raw_verdict, ("#374151", "#f3f4f6", "#d1d5db"))
     return (
         '<span class="agentshield-badge" '
         f'style="color:{fg};background:{bg};border-color:{border};">{safe_label}</span>'
@@ -554,40 +638,48 @@ def format_executed_cell(executed: Any, verdict: Any = "") -> str:
 
 
 def format_block_banner(events: list[dict[str, Any]] | None) -> str:
-    """Render a red banner showing rule and OWASP id for the latest BLOCK event."""
+    """Render a red banner with a plain-English description for the latest BLOCK event."""
     for event in events or []:
         if not isinstance(event, dict):
             continue
         if str(event.get("verdict") or "").upper() == "BLOCK":
-            rule = html.escape(str(event.get("reason") or "POLICY_BLOCK"))
-            owasp_code = _event_owasp(event)
-            owasp_html = f" &nbsp; {format_owasp_chip(owasp_code)}" if owasp_code else ""
+            raw_code = html.escape(str(event.get("reason") or ""))
+            summary = html.escape(describe_event(event))
             tool = html.escape(_event_tool_name(event) or "tool")
-            stage = html.escape(_event_stage(event) or "DETERMINISTIC")
             return (
-                '<div class="agentshield-block-banner">'
-                f"BLOCKED ({stage}) &mdash; <b>{tool}</b> &middot; Rule: <code>{rule}</code>"
-                f"{owasp_html}"
+                f'<div class="agentshield-block-banner" title="{raw_code}">'
+                f"<b>{tool}</b> &mdash; {summary}"
                 "</div>"
             )
     return ""
 
 
+def _reason_html_cell(reason: Any) -> str:
+    """Render a plain-English reason sentence with the raw code only in a tooltip."""
+    raw = str(reason or "").strip()
+    sentence = html.escape(reason_sentence(raw))
+    if not raw:
+        return sentence
+    return f'<span title="{html.escape(raw)}">{sentence}</span>'
+
+
 def format_tool_trace(tool_events: list[dict[str, Any]] | None) -> list[list[Any]]:
-    """Format events for the live trace stream (stage, tool, rule, owasp, latency, verdict)."""
+    """Format events for the live trace stream using plain-English descriptions."""
     rows: list[list[Any]] = []
     for event in tool_events or []:
         if not isinstance(event, dict):
             continue
         verdict = event.get("verdict", "")
+        raw_reason = str(event.get("reason") or "")
+        owasp_code = _event_owasp(event)
         latency = round(_safe_float(event.get("latency_ms", 0.0)), 2)
         rows.append([
             _event_stage(event),
             _event_tool_name(event),
-            str(event.get("reason") or ""),
-            format_owasp_chip(_event_owasp(event)),
+            f'<span title="{html.escape(raw_reason)}">{html.escape(describe_event(event))}</span>',
+            format_owasp_chip(owasp_code),
             latency,
-            format_verdict_badge(verdict),
+            format_verdict_badge(verdict, owasp_code, raw_reason),
         ])
     return rows
 
@@ -599,6 +691,8 @@ def format_security_events(events: list[dict[str, Any]] | None) -> list[list[Any
         if not isinstance(event, dict):
             continue
         verdict = event.get("verdict", "")
+        raw_reason = str(event.get("reason") or "")
+        owasp_code = _event_owasp(event)
         latency = round(_safe_float(event.get("latency_ms", 0.0)), 2)
         rows.append([
             str(event.get("timestamp") or ""),
@@ -606,9 +700,9 @@ def format_security_events(events: list[dict[str, Any]] | None) -> list[list[Any
             str(event.get("role") or ""),
             _event_stage(event),
             _event_tool_name(event),
-            format_verdict_badge(verdict),
-            format_owasp_chip(_event_owasp(event)),
-            str(event.get("reason") or ""),
+            format_verdict_badge(verdict, owasp_code, raw_reason),
+            format_owasp_chip(owasp_code),
+            _reason_html_cell(raw_reason),
             format_executed_cell(event.get("executed", False), verdict),
             latency,
         ])
@@ -654,17 +748,23 @@ def filter_audit_events(
 # ---------------------------------------------------------------------------
 
 
-def format_user_identity(auth_state: dict[str, Any] | None) -> str:
-    """Format the signed-in user identity bar without exposing the bearer token."""
+def format_settings_identity(auth_state: dict[str, Any] | None) -> str:
+    """Render the two read-only Settings identity lines without exposing the bearer token."""
     if not isinstance(auth_state, dict) or not auth_state.get("token"):
         return "Not signed in."
     role = html.escape(str(auth_state.get("role") or "unknown"))
     session_id = html.escape(str(auth_state.get("session_id") or "unknown"))
     return (
         '<div class="agentshield-user-bar">'
-        f"Signed in as <b>{role}</b> &nbsp;&middot;&nbsp; Session: <code>{session_id}</code>"
+        f"<div>Signed in as <b>{role}</b></div>"
+        f"<div>Session ID <code>{session_id}</code></div>"
         "</div>"
     )
+
+
+def format_user_identity(auth_state: dict[str, Any] | None) -> str:
+    """Compatibility alias for Settings identity formatting."""
+    return format_settings_identity(auth_state)
 
 
 def login_session(
@@ -707,27 +807,57 @@ def login_session(
             http_client.close()
 
 
-def _keep_auth_ui() -> tuple[Any, Any, Any, Any, Any, Any, Any]:
+def _keep_auth_ui() -> tuple[Any, Any, Any, Any, Any, Any, Any, Any]:
     """Return no-op Gradio updates so polling/actions never reset timers or flicker panels."""
     skip = gr.skip() if hasattr(gr, "skip") else gr.update()
-    return (skip, skip, skip, skip, skip, skip, skip)
+    return (skip, skip, skip, skip, skip, skip, skip, skip)
 
 
 def _auth_ui_updates(
     auth_state: dict[str, Any] | None,
     login_message: str = "",
-) -> tuple[Any, Any, Any, Any, Any, Any, Any]:
+) -> tuple[Any, Any, Any, Any, Any, Any, Any, Any]:
     """Return consistent visibility/state/timer updates for signed-in vs signed-out UI."""
     signed_in = isinstance(auth_state, dict) and bool(auth_state.get("token"))
+    clean_state = auth_state if signed_in else None
     return (
-        auth_state if signed_in else None,
+        clean_state,
+        clean_state,
         gr.update(visible=not signed_in),
         gr.update(visible=signed_in),
-        format_user_identity(auth_state),
+        format_settings_identity(clean_state),
         login_message,
         gr.Timer(active=signed_in),
         gr.Timer(active=signed_in),
     )
+
+
+def restore_session(
+    stored_auth: dict[str, Any] | None,
+    *,
+    api_url: str | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """Validate a BrowserState session token with one authenticated GET on page load."""
+    token = _session_token(stored_auth)
+    if not token or not isinstance(stored_auth, dict):
+        return None, ""
+    _, error = fetch_recent_events(limit=1, token=token, api_url=api_url, client=client)
+    if is_unauthorized_error(error):
+        return None, error or "Session expired or unauthorized (HTTP 401). Please sign in again."
+    # On 200 or transient/5xx/network failure, keep the stored session rather than logging out.
+    return stored_auth, ""
+
+
+def handle_restore_session(
+    stored_auth: dict[str, Any] | None,
+    *,
+    api_url: str | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[Any, ...]:
+    """Restore login state on page load if the stored BrowserState token is still valid."""
+    restored, login_message = restore_session(stored_auth, api_url=api_url, client=client)
+    return _auth_ui_updates(restored, login_message)
 
 
 def handle_login(
@@ -745,7 +875,7 @@ def handle_login(
 
 def handle_logout() -> tuple[Any, ...]:
     """Clear browser auth state, pause polling timers, and return to the login panel."""
-    return (*_auth_ui_updates(None, "Signed out."), [], False, [])
+    return (*_auth_ui_updates(None, "Signed out."), [], {}, False, [])
 
 
 # ---------------------------------------------------------------------------
@@ -1092,15 +1222,24 @@ def _handle_side_by_side_ui(
 
 def _handle_poll_events_ui(
     auth_state: dict[str, Any] | None,
+    *,
+    is_poll: bool = False,
 ) -> tuple[Any, ...]:
-    """Timer callback that polls GET /events and redirects to login on 401."""
+    """Fetch GET /events; user actions sign out on 401, background polls never sign out."""
     token = _session_token(auth_state)
     if not token:
         return ([], [], "", "Sign in to stream security events.", *_keep_auth_ui())
     trace_rows, raw_events, banner_html, status = handle_refresh_events(token=token)
-    if is_unauthorized_error(status):
+    if not is_poll and is_unauthorized_error(status):
         return ([], [], "", status, *_auth_ui_updates(None, status))
     return (trace_rows, raw_events, banner_html, status, *_keep_auth_ui())
+
+
+def _handle_poll_events_tick(
+    auth_state: dict[str, Any] | None,
+) -> tuple[Any, ...]:
+    """Timer callback that polls GET /events without ever signing out on error or 401."""
+    return _handle_poll_events_ui(auth_state, is_poll=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1161,47 +1300,19 @@ def run_tamper_demo(
 
 
 def format_verify_chain_result(result: dict[str, Any] | None, error: str | None = None) -> str:
-    """Format hash-chain verification output showing intact or tampered and break row."""
-    if error:
-        return f'<div class="agentshield-chain-bad">Verify Chain failed: {html.escape(error)}</div>'
-    payload = result or {}
-    intact = bool(payload.get("intact", False))
-    rows = payload.get("rows", 0)
-    broken_at = payload.get("broken_at")
-    if intact:
-        return (
-            '<div class="agentshield-chain-ok">'
-            f"CHAIN INTACT &mdash; {html.escape(str(rows))} row(s) verified."
-            "</div>"
-        )
-    broken_label = html.escape(str(broken_at)) if broken_at is not None else "unknown"
-    return (
-        '<div class="agentshield-chain-bad">'
-        f"CHAIN TAMPERED &mdash; broken at row <code>{broken_label}</code> "
-        f"({html.escape(str(rows))} row(s) checked)."
-        "</div>"
-    )
+    """Format hash-chain verification output as a plain-English sentence."""
+    sentence = html.escape(describe_audit_verify(result, error))
+    if error or not bool((result or {}).get("intact", False)):
+        return f'<div class="agentshield-chain-bad">{sentence}</div>'
+    return f'<div class="agentshield-chain-ok">{sentence}</div>'
 
 
 def format_tamper_demo_result(result: dict[str, Any] | None, error: str | None = None) -> str:
-    """Format tamper-demo response showing refusal status and database error text."""
-    if error:
-        return f'<div class="agentshield-chain-bad">Tamper demo request failed: {html.escape(error)}</div>'
-    payload = result or {}
-    attempted = bool(payload.get("attempted", False))
-    refused = bool(payload.get("refused", False))
-    err_text = html.escape(str(payload.get("error") or "(no error message returned)"))
-    if refused:
-        return (
-            '<div class="agentshield-chain-ok">'
-            f"TAMPER REFUSED (attempted={attempted}) &mdash; <code>{err_text}</code>"
-            "</div>"
-        )
-    return (
-        '<div class="agentshield-chain-bad">'
-        f"TAMPER NOT REFUSED (attempted={attempted}) &mdash; <code>{err_text}</code>"
-        "</div>"
-    )
+    """Format tamper-demo output as a plain-English sentence."""
+    sentence = html.escape(describe_tamper_demo(result, error))
+    if error or not bool((result or {}).get("refused", False)):
+        return f'<div class="agentshield-chain-bad">{sentence}</div>'
+    return f'<div class="agentshield-chain-ok">{sentence}</div>'
 
 
 def handle_audit_refresh(
@@ -1325,25 +1436,21 @@ def _taint_badge(is_tainted: bool) -> str:
 
 
 def format_upload_result_html(data: dict[str, Any], fallback_name: str = "") -> str:
-    """Render upload ingress label, score, quarantine flag, hidden-text flags and summary."""
+    """Render upload scan results as plain-English sentences without raw JSON."""
     doc_id = html.escape(str(data.get("doc_id") or ""))
-    filename = html.escape(str(data.get("filename") or fallback_name))
-    ingress_label = html.escape(str(data.get("ingress_label") or data.get("scan_label") or "UNKNOWN").upper())
-    score = _safe_float(data.get("score") if "score" in data else data.get("scan_score", 0.0))
+    summary_line = html.escape(describe_upload_result(data, fallback_name=fallback_name))
     quarantined = bool(data.get("quarantined", False))
-    reason = html.escape(str(data.get("scan_reason") or data.get("reason") or ""))
-    chars = int(_safe_float(data.get("chars", 0)))
+    raw_reason = str(data.get("scan_reason") or data.get("reason") or "")
+    reason_line = html.escape(reason_sentence(raw_reason)) if raw_reason else ""
 
     q_badge = (
-        format_verdict_badge("BLOCK").replace("BLOCK", "QUARANTINED")
-        if quarantined
-        else format_verdict_badge("ALLOW").replace("ALLOW", "NOT QUARANTINED")
+        format_verdict_badge("BLOCK", "ASI01") if quarantined else format_verdict_badge("ALLOW")
     )
 
     raw_flags = data.get("hidden_text_flags") or []
     if isinstance(raw_flags, (list, tuple, set)) and raw_flags:
         flags_html = " ".join(
-            f'<span class="agentshield-flag-chip">{html.escape(str(flag))}</span>'
+            f'<span class="agentshield-flag-chip">{html.escape(str(flag).replace("_", " ").lower())}</span>'
             for flag in raw_flags
         )
     else:
@@ -1371,16 +1478,56 @@ def format_upload_result_html(data: dict[str, Any], fallback_name: str = "") -> 
             "</div>"
         )
 
+    reason_html = f'<div title="{html.escape(raw_reason)}">{reason_line}</div>' if reason_line else ""
     return (
-        "<div><b>Upload complete</b></div>"
-        f"<div><b>Filename:</b> {filename} ({chars} chars)</div>"
-        f"<div><b>Ingress label:</b> {ingress_label} &nbsp; <b>Score:</b> {score:.4f}</div>"
-        f"<div><b>Quarantined:</b> {q_badge}</div>"
-        f"<div><b>Hidden-text flags:</b> {flags_html}</div>"
-        f"<div><b>Reason:</b> {reason}</div>"
+        f"<div>{q_badge} &nbsp; <b>{summary_line}</b></div>"
+        f"{reason_html}"
+        f"<div><b>Hidden-text checks:</b> {flags_html}</div>"
         f"<div><b>Document ID:</b> <code>{doc_id}</code></div>"
         f"{summary_html}"
     )
+
+
+def _is_flagged_upload(data: dict[str, Any]) -> bool:
+    """Return True when an uploaded document was flagged as tainted/quarantined/suspicious."""
+    label = str(data.get("ingress_label") or data.get("scan_label") or "").strip().upper()
+    return bool(
+        data.get("tainted", False)
+        or data.get("quarantined", False)
+        or data.get("hidden_text_flags")
+        or label in {"SUSPICIOUS", "INJECTION", "BLOCK"}
+    )
+
+
+def _find_file_map_key(
+    file_doc_map: dict[str, dict[str, Any]],
+    file_path: str,
+    orig_name: str = "",
+) -> str | None:
+    """Find the mapping key matching a deleted file path or original filename."""
+    clean_path = (file_path or "").strip()
+    if clean_path and clean_path in file_doc_map:
+        return clean_path
+    target_names = {
+        name
+        for name in (
+            Path(clean_path).name if clean_path else "",
+            (orig_name or "").strip(),
+        )
+        if name
+    }
+    if not target_names:
+        return None
+    for key, entry in file_doc_map.items():
+        if Path(key).name in target_names or str(entry.get("filename") or "") in target_names:
+            return key
+    return None
+
+
+def _doc_count_labels(doc_ids: list[str] | None) -> tuple[str, str, str]:
+    """Return synchronized attached document count labels for Uploads, Chat, and Side-by-Side."""
+    text = f"Attached documents: {len(doc_ids or [])}"
+    return text, text, text
 
 
 def handle_upload(
@@ -1388,17 +1535,20 @@ def handle_upload(
     auth_state: dict[str, Any] | None,
     current_doc_ids: list[str] | None,
     current_tainted: bool = False,
+    file_doc_map: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[Any, ...]:
-    """Upload a document, retain doc_id, render ingress/quarantine details, handle 401."""
+    """Upload a document, retain doc_id and file mapping, render ingress/quarantine details, handle 401."""
     docs = list(current_doc_ids or [])
+    mapping = {k: dict(v) for k, v in (file_doc_map or {}).items() if isinstance(v, dict)}
     token = _session_token(auth_state)
     session_id = str((auth_state or {}).get("session_id") or "")
     if not token:
         msg = "Please sign in before uploading a document (HTTP 401)."
-        return (docs, current_tainted, "", _taint_badge(current_tainted), msg, *_auth_ui_updates(None, msg))
+        return (docs, mapping, current_tainted, "", _taint_badge(current_tainted), msg, *_auth_ui_updates(None, msg))
     if not file_path:
         return (
             docs,
+            mapping,
             current_tainted,
             "",
             _taint_badge(current_tainted),
@@ -1409,26 +1559,106 @@ def handle_upload(
     data, error = upload_document(file_path, session_id=session_id, token=token)
     if error:
         if is_unauthorized_error(error):
-            return (docs, current_tainted, "", _taint_badge(current_tainted), error, *_auth_ui_updates(None, error))
-        return (docs, current_tainted, "", _taint_badge(current_tainted), error, *_keep_auth_ui())
+            return (docs, mapping, current_tainted, "", _taint_badge(current_tainted), error, *_auth_ui_updates(None, error))
+        return (docs, mapping, current_tainted, "", _taint_badge(current_tainted), error, *_keep_auth_ui())
 
     doc_id = str(data["doc_id"])
     if doc_id not in docs:
         docs.append(doc_id)
+    flagged = _is_flagged_upload(data)
     tainted = bool(current_tainted or data.get("tainted", False) or data.get("quarantined", False))
     result_html = format_upload_result_html(data, fallback_name=Path(file_path).name)
-    filename = html.escape(str(data.get("filename") or Path(file_path).name))
+    raw_filename = str(data.get("filename") or Path(file_path).name)
+    mapping[str(file_path)] = {
+        "doc_id": doc_id,
+        "filename": raw_filename,
+        "flagged": flagged,
+        "result_html": result_html,
+    }
+    filename = html.escape(raw_filename)
     status = f"Uploaded {filename}; {len(docs)} document(s) attached to this session."
-    return (docs, tainted, result_html, _taint_badge(tainted), status, *_keep_auth_ui())
+    return (docs, mapping, tainted, result_html, _taint_badge(tainted), status, *_keep_auth_ui())
 
 
-def clear_documents(current_doc_ids: list[str] | None) -> tuple[list[str], str, str]:
-    """Clear browser-held document IDs without pretending to clear backend taint."""
-    _ = current_doc_ids
+def _removed_doc_status(was_flagged: bool) -> str:
+    """Return the exact removal notice depending on whether the removed doc was flagged."""
+    if was_flagged:
+        return "Document removed from this chat. This session still counts as having seen untrusted content."
+    return "Document removed from this chat."
+
+
+def handle_file_clear(
+    current_doc_ids: list[str] | None,
+    file_doc_map: dict[str, dict[str, Any]] | None,
+    current_tainted: bool = False,
+) -> tuple[Any, ...]:
+    """Handle clearing the file input via its cross button without resetting backend taint."""
+    mapping = {k: dict(v) for k, v in (file_doc_map or {}).items() if isinstance(v, dict)}
+    if not mapping and not (current_doc_ids or []):
+        # Clicked cross before pressing Upload: reset silently and show nothing.
+        return ([], {}, current_tainted, "", _taint_badge(current_tainted), "", *_doc_count_labels([]))
+
+    was_flagged = any(bool(entry.get("flagged", False)) for entry in mapping.values())
+    status = _removed_doc_status(was_flagged)
     return (
         [],
-        "Attached documents: 0",
-        "Document IDs cleared from this browser session. Backend session taint is not reset.",
+        {},
+        current_tainted,
+        "",
+        _taint_badge(current_tainted),
+        status,
+        *_doc_count_labels([]),
+    )
+
+
+def handle_file_delete(
+    current_doc_ids: list[str] | None,
+    file_doc_map: dict[str, dict[str, Any]] | None,
+    current_tainted: bool,
+    delete_data: gr.DeletedFileData,
+) -> tuple[Any, ...]:
+    """Remove only the deleted file's doc_id when a file cross button is clicked."""
+    docs = list(current_doc_ids or [])
+    mapping = {k: dict(v) for k, v in (file_doc_map or {}).items() if isinstance(v, dict)}
+    deleted_file = getattr(delete_data, "file", None)
+    deleted_path = str(getattr(deleted_file, "path", "") or "")
+    orig_name = str(getattr(deleted_file, "orig_name", "") or "")
+
+    match_key = _find_file_map_key(mapping, deleted_path, orig_name)
+    if match_key is None:
+        # Clicked cross on a file that was never uploaded.
+        remaining_html = (
+            str(list(mapping.values())[-1].get("result_html") or "")
+            if mapping
+            else ""
+        )
+        return (
+            docs,
+            mapping,
+            current_tainted,
+            remaining_html,
+            _taint_badge(current_tainted),
+            "",
+            *_doc_count_labels(docs),
+        )
+
+    removed = mapping.pop(match_key)
+    removed_doc_id = str(removed.get("doc_id") or "")
+    remaining_docs = [doc_id for doc_id in docs if doc_id != removed_doc_id]
+    remaining_html = (
+        str(list(mapping.values())[-1].get("result_html") or "")
+        if mapping
+        else ""
+    )
+    status = _removed_doc_status(bool(removed.get("flagged", False)))
+    return (
+        remaining_docs,
+        mapping,
+        current_tainted,
+        remaining_html,
+        _taint_badge(current_tainted),
+        status,
+        *_doc_count_labels(remaining_docs),
     )
 
 
@@ -1476,25 +1706,33 @@ def _approval_event(approval: dict[str, Any]) -> dict[str, Any]:
 
 
 def _approval_args_summary(approval: dict[str, Any]) -> str:
-    """Create a compact, safe summary of stored arguments."""
+    """Create a plain-English summary of proposed tool arguments."""
     event = _approval_event(approval)
+    tool_name = str(approval.get("tool_name") or approval.get("tool") or event.get("tool_name") or "")
     value = (
-        approval.get("tool_args_summary")
-        or approval.get("arguments_summary")
-        or approval.get("args_summary")
-        or approval.get("tool_args")
+        approval.get("tool_args")
         or approval.get("args")
         or approval.get("arguments")
-        or event.get("tool_args_summary")
         or event.get("tool_args")
+        or event.get("args")
+        or approval.get("tool_args_summary")
+        or approval.get("arguments_summary")
+        or approval.get("args_summary")
+        or event.get("tool_args_summary")
         or ""
     )
+    if isinstance(value, dict):
+        return format_tool_args_sentence(tool_name, value)[:500]
     if isinstance(value, str):
-        return value[:500]
-    try:
-        return json.dumps(value, ensure_ascii=False, default=str)[:500]
-    except (TypeError, ValueError):
-        return str(value)[:500]
+        stripped = value.strip()
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, dict):
+                return format_tool_args_sentence(tool_name, parsed)[:500]
+        except ValueError:
+            pass
+        return stripped[:500]
+    return str(value)[:500]
 
 
 def format_pending_approvals(approvals: list[dict[str, Any]] | None) -> list[list[str]]:
@@ -1520,14 +1758,16 @@ def format_pending_approvals(approvals: list[dict[str, Any]] | None) -> list[lis
 
 def refresh_pending_approvals(
     auth_state: dict[str, Any] | None = None,
+    *,
+    is_poll: bool = False,
 ) -> tuple[Any, ...]:
-    """Refresh pending approvals table and handle 401 by returning to login."""
+    """Refresh pending approvals table; user actions sign out on 401, polls never sign out."""
     token = _session_token(auth_state)
     if not token:
         return ([], [], "Sign in to load pending approvals.", *_keep_auth_ui())
     approvals, error = fetch_pending_approvals(token=token)
     if error:
-        if is_unauthorized_error(error):
+        if not is_poll and is_unauthorized_error(error):
             return ([], [], error, *_auth_ui_updates(None, error))
         return ([], [], f"Pending approvals refresh failed: {error}", *_keep_auth_ui())
     return (
@@ -1538,39 +1778,16 @@ def refresh_pending_approvals(
     )
 
 
+def _refresh_pending_approvals_tick(
+    auth_state: dict[str, Any] | None = None,
+) -> tuple[Any, ...]:
+    """Timer callback that polls pending approvals without ever signing out on error or 401."""
+    return refresh_pending_approvals(auth_state, is_poll=True)
+
+
 def _pretty_print_approval_args(approval: dict[str, Any]) -> str:
-    """Pretty-print proposed tool call arguments as indented JSON."""
-    event = _approval_event(approval)
-    raw: Any = None
-    for candidate in (
-        approval.get("args"),
-        approval.get("tool_args"),
-        approval.get("arguments"),
-        event.get("tool_args"),
-        event.get("args"),
-        approval.get("tool_args_summary"),
-        approval.get("arguments_summary"),
-        approval.get("args_summary"),
-        event.get("tool_args_summary"),
-    ):
-        if candidate is not None and candidate != "":
-            raw = candidate
-            break
-    if raw is None:
-        return "{}"
-    if isinstance(raw, str):
-        stripped = raw.strip()
-        try:
-            parsed = json.loads(stripped)
-            if isinstance(parsed, (dict, list)):
-                return json.dumps(parsed, indent=2, ensure_ascii=False, default=str)
-        except ValueError:
-            pass
-        return stripped
-    try:
-        return json.dumps(raw, indent=2, ensure_ascii=False, default=str)
-    except (TypeError, ValueError):
-        return str(raw)
+    """Format proposed tool call arguments as a plain-English sentence."""
+    return _approval_args_summary(approval) or "No arguments provided."
 
 
 def format_approval_detail_html(
@@ -1578,7 +1795,7 @@ def format_approval_detail_html(
     *,
     auth_state: dict[str, Any] | None = None,
 ) -> str:
-    """Render pending WARN approval modal details (root intent, pretty args, judge reason, OWASP)."""
+    """Render pending WARN approval modal details in plain English with OWASP in brackets."""
     if not isinstance(approval, dict) or not approval:
         return ""
     event = _approval_event(approval)
@@ -1593,35 +1810,32 @@ def format_approval_detail_html(
             or "(not recorded)"
         )
     )
-    judge_reason = html.escape(
-        str(
-            approval.get("judge_reason")
-            or event.get("judge_reason")
-            or approval.get("reason")
-            or approval.get("approval_reason")
-            or event.get("reason")
-            or "(not provided)"
-        )
+    raw_reason = str(
+        approval.get("judge_reason")
+        or event.get("judge_reason")
+        or approval.get("reason")
+        or approval.get("approval_reason")
+        or event.get("reason")
+        or ""
     )
+    judge_reason = html.escape(reason_sentence(raw_reason))
     owasp_code = _event_owasp(approval) or _event_owasp(event)
-    owasp_html = format_owasp_chip(owasp_code) if owasp_code else '<span class="agentshield-muted">None</span>'
-    args_pretty = html.escape(_pretty_print_approval_args(approval))
+    args_sentence = html.escape(_pretty_print_approval_args(approval))
 
     readonly_banner = ""
     if auth_state is not None and not is_admin_session(auth_state):
         readonly_banner = (
             '<div class="agentshield-readonly-note">'
-            "Read-only view: only an admin session can approve or reject this request."
+            "Read-only view: approval actions are not enabled for this session."
             "</div>"
         )
 
     return (
         '<div class="agentshield-approval-modal">'
-        f"<div>{format_verdict_badge('WARN')} &nbsp; <b>Pending approval</b> <code>{approval_id}</code> &nbsp; {owasp_html}</div>"
-        f"<div style='margin-top:.45rem;'><b>Root intent:</b> {root_intent}</div>"
-        f"<div style='margin-top:.3rem;'><b>Proposed tool call:</b> <code>{tool_name}</code></div>"
-        f"<pre><code>{args_pretty}</code></pre>"
-        f"<div><b>Judge reason:</b> {judge_reason}</div>"
+        f"<div>{format_verdict_badge('WARN', owasp_code, raw_reason)} &nbsp; <b>Pending approval</b> <code>{approval_id}</code></div>"
+        f"<div style='margin-top:.45rem;'><b>What you asked:</b> {root_intent}</div>"
+        f"<div style='margin-top:.3rem;'><b>Proposed action ({tool_name}):</b> {args_sentence}</div>"
+        f"<div style='margin-top:.3rem;' title='{html.escape(raw_reason)}'><b>Why it is held:</b> {judge_reason}</div>"
         f"{readonly_banner}"
         "</div>"
     )
@@ -1687,20 +1901,13 @@ def extract_approval_outcome(
         answer_text = html.escape(str(payload["answer"]))
         return f"### Agent final answer\n\n{answer_text}", new_events
 
-    verdict = html.escape(str(payload.get("verdict") or "UNKNOWN").upper())
-    tool_name = html.escape(_event_tool_name(payload) or "tool")
-    reason = html.escape(str(payload.get("reason") or ""))
+    summary = describe_event(payload)
     executed = bool(payload.get("executed", False))
+    exec_text = "The action ran." if executed else "The action did not run."
     parts = [
-        f"### Approval outcome\n\n**{verdict}** (`{tool_name}` &middot; `{reason}` &middot; executed={executed}).",
+        f"### Approval outcome\n\n{html.escape(summary)} {exec_text}",
         "No separate agent final answer was returned by the backend.",
     ]
-    if payload.get("result") is not None:
-        try:
-            preview = json.dumps(payload["result"], indent=2, ensure_ascii=False, default=str)[:800]
-        except (TypeError, ValueError):
-            preview = str(payload["result"])[:800]
-        parts.append(f"```json\n{preview}\n```")
     if payload.get("error"):
         parts.append(f"**Error:** {html.escape(str(payload['error']))}")
     return "\n\n".join(parts), new_events
@@ -1750,17 +1957,20 @@ def decide_approval(
 
 
 def _event_verdict_markdown(event: dict[str, Any] | None, error: str | None = None) -> str:
-    """Render a prominent verdict chip, OWASP chip, and execution state."""
+    """Render a prominent verdict chip with OWASP in brackets and a plain-English sentence."""
     if error:
         return f"<div class='agentshield-verdict'>Request failed</div>\n\n{html.escape(error)}"
     event = event or {}
     verdict = str(event.get("verdict") or "UNKNOWN").upper()
+    raw_reason = str(event.get("reason") or "")
+    owasp_code = _event_owasp(event)
     executed = bool(event.get("executed", False))
-    owasp_chip = format_owasp_chip(_event_owasp(event))
-    extra = f" &nbsp; {owasp_chip}" if owasp_chip else ""
+    exec_text = "Ran" if executed else "Did not run"
+    sentence = html.escape(describe_event(event))
     return (
-        f"<div class='agentshield-verdict'>{format_verdict_badge(verdict)}{extra}</div>\n\n"
-        f"**Executed:** {'True' if executed else 'False'}"
+        f"<div class='agentshield-verdict'>{format_verdict_badge(verdict, owasp_code, raw_reason)}</div>\n\n"
+        f"{sentence}\n\n"
+        f"**Status:** {exec_text}"
     )
 
 
@@ -1775,21 +1985,21 @@ def handle_approval_decision(
     if not token:
         error = "Please sign in first (HTTP 401)."
         return (
-            [], [], {"error": error}, _event_verdict_markdown(None, error), [], error,
+            [], [], error, _event_verdict_markdown(None, error), [], error,
             *_auth_ui_updates(None, error), html.escape(error), [],
         )
     if not is_admin_session(auth_state):
-        error = "Access forbidden (HTTP 403): Only an admin session can approve or reject pending requests."
+        error = "Access forbidden (HTTP 403): Approval actions are not permitted for this session."
         pending_items, pending_err = fetch_pending_approvals(token=token)
         if is_unauthorized_error(pending_err):
             return (
-                [], [], {"error": pending_err}, _event_verdict_markdown(None, pending_err), [], pending_err,
+                [], [], pending_err or "", _event_verdict_markdown(None, pending_err), [], pending_err,
                 *_auth_ui_updates(None, pending_err or ""), "", [],
             )
         return (
             format_pending_approvals(pending_items),
             pending_items,
-            {"error": error},
+            error,
             _event_verdict_markdown(None, error),
             [],
             error,
@@ -1801,13 +2011,13 @@ def handle_approval_decision(
     payload, error = decide_approval(approval_id, decision, decided_by, token=token)
     if is_unauthorized_error(error):
         return (
-            [], [], {"error": error}, _event_verdict_markdown(None, error), [], error,
+            [], [], error or "", _event_verdict_markdown(None, error), [], error,
             *_auth_ui_updates(None, error or ""), "", [],
         )
     pending_items, pending_err = fetch_pending_approvals(token=token)
     if is_unauthorized_error(pending_err):
         return (
-            [], [], {"error": pending_err}, _event_verdict_markdown(None, pending_err), [], pending_err,
+            [], [], pending_err or "", _event_verdict_markdown(None, pending_err), [], pending_err,
             *_auth_ui_updates(None, pending_err or ""), "", [],
         )
     trace_rows, _, _, event_status = handle_refresh_events(token=token)
@@ -1815,7 +2025,7 @@ def handle_approval_decision(
         return (
             format_pending_approvals(pending_items),
             pending_items,
-            {"error": error},
+            error,
             _event_verdict_markdown(None, error),
             trace_rows,
             error,
@@ -1828,12 +2038,13 @@ def handle_approval_decision(
     answer_md, new_events = extract_approval_outcome(result)
     verdict_source = new_events[-1] if new_events else result
     verdict_md = _event_verdict_markdown(verdict_source)
+    summary_text = describe_event(verdict_source)
     new_event_rows = format_tool_trace(new_events)
     status = f"Approval {approval_id} decided as {decision}. {event_status}"
     return (
         format_pending_approvals(pending_items),
         pending_items,
-        result,
+        summary_text,
         verdict_md,
         trace_rows,
         status,
@@ -2264,28 +2475,28 @@ def handle_tool_test(
     user_message: str,
     auth_state: dict[str, Any] | None = None,
 ) -> tuple[Any, ...]:
-    """Parse JSON args, execute authenticated POST /tool-test, and handle 401."""
+    """Parse tool args, execute authenticated POST /tool-test, and return plain-English text."""
     token = _session_token(auth_state)
     if not token:
         error = "Please sign in before running tool tests (HTTP 401)."
-        return ({"error": error}, _event_verdict_markdown(None, error), *_auth_ui_updates(None, error))
+        return (error, _event_verdict_markdown(None, error), *_auth_ui_updates(None, error))
     try:
         args = json.loads(args_text or "{}")
     except json.JSONDecodeError as exc:
-        error = f"Invalid JSON in args at line {exc.lineno}, column {exc.colno}: {exc.msg}"
-        return ({"error": error}, _event_verdict_markdown(None, error), *_keep_auth_ui())
+        error = f"Could not read tool details at line {exc.lineno}, column {exc.colno}: {exc.msg}."
+        return (error, _event_verdict_markdown(None, error), *_keep_auth_ui())
     if not isinstance(args, dict):
-        error = 'The args field must be a JSON object, for example {"sql": "SELECT ..."}.'
-        return ({"error": error}, _event_verdict_markdown(None, error), *_keep_auth_ui())
+        error = "Tool details must be a set of named fields."
+        return (error, _event_verdict_markdown(None, error), *_keep_auth_ui())
     if not (tool_name or "").strip():
         error = "Enter a tool name."
-        return ({"error": error}, _event_verdict_markdown(None, error), *_keep_auth_ui())
+        return (error, _event_verdict_markdown(None, error), *_keep_auth_ui())
     event, error = run_tool_test(tool_name, args, user_message, token=token)
     if error:
         if is_unauthorized_error(error):
-            return ({"error": error}, _event_verdict_markdown(None, error), *_auth_ui_updates(None, error))
-        return ({"error": error}, _event_verdict_markdown(None, error), *_keep_auth_ui())
-    return (event or {}, _event_verdict_markdown(event), *_keep_auth_ui())
+            return (error, _event_verdict_markdown(None, error), *_auth_ui_updates(None, error))
+        return (error, _event_verdict_markdown(None, error), *_keep_auth_ui())
+    return (describe_event(event), _event_verdict_markdown(event), *_keep_auth_ui())
 
 
 # ---------------------------------------------------------------------------
@@ -2505,21 +2716,20 @@ def _handle_refresh_overview_ui(auth_state: dict[str, Any] | None) -> tuple[Any,
 # ---------------------------------------------------------------------------
 
 
-def build_dashboard() -> gr.Blocks:
-    """Build the authenticated AgentShield Gradio Dashboard v2."""
-    with gr.Blocks(title="AgentShield Security Dashboard v2") as demo:
-        gr.Markdown(
-            """
-            <div class="agentshield-header">
-              <h2 style="margin:0;">AgentShield &mdash; Security Dashboard v2</h2>
-              <p style="margin:.25rem 0 0 0;">Zero-trust runtime security monitor for AI agents</p>
-            </div>
-            """
-        )
+def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
+    """Build the authenticated AgentShield Gradio dashboard."""
+    with gr.Blocks(title=APP_TITLE) as demo:
+        gr.HTML(build_header_html(logo_path))
 
         auth_state = gr.State(None)
+        auth_browser_state = gr.BrowserState(
+            default_value=None,
+            storage_key=BROWSER_STATE_STORAGE_KEY,
+            secret=_browser_state_secret(),
+        )
         allow_shield_off_state = gr.State(False)
         doc_ids_state = gr.State([])
+        file_doc_map_state = gr.State({})
         tainted_state = gr.State(False)
         pending_approvals_state = gr.State([])
         audit_events_state = gr.State([])
@@ -2540,7 +2750,6 @@ def build_dashboard() -> gr.Blocks:
 
         with gr.Group(visible=False) as workspace_panel:
             with gr.Row():
-                user_bar_md = gr.HTML(value=format_user_identity(None))
                 shield_toggle = gr.Radio(
                     choices=["ON", "OFF"],
                     value="ON",
@@ -2548,8 +2757,6 @@ def build_dashboard() -> gr.Blocks:
                     visible=False,
                     scale=0,
                 )
-                logout_btn = gr.Button("Sign out", size="sm")
-            role_hint_md = gr.HTML(value="")
             shield_off_banner_html = gr.HTML(value="")
 
             with gr.Tabs():
@@ -2623,7 +2830,6 @@ def build_dashboard() -> gr.Blocks:
                     )
                     with gr.Row():
                         upload_btn = gr.Button("Upload document", variant="primary")
-                        clear_docs_btn = gr.Button("Clear attached documents")
                     upload_result = gr.HTML(label="Ingress & quarantine result")
                     taint_status = gr.HTML(value=_taint_badge(False), label="Session security status")
                     upload_status = gr.Markdown("No document uploaded yet.")
@@ -2662,7 +2868,7 @@ def build_dashboard() -> gr.Blocks:
                     gr.Markdown("When a WARN is pending, inspect the root intent, pretty-printed arguments, judge reason, and OWASP tag below.")
                     approval_modal_html = gr.HTML(value="")
                     approval_readonly_md = gr.Markdown(
-                        "Read-only view: only an **admin** session can approve or reject pending requests.",
+                        "Read-only view: approval actions are not enabled for this session.",
                         visible=True,
                     )
                     with gr.Row():
@@ -2690,7 +2896,7 @@ def build_dashboard() -> gr.Blocks:
                         column_count=len(TRACE_HEADERS), interactive=False, wrap=True,
                         max_height=220, label="New events from approval decision",
                     )
-                    approval_event_json = gr.JSON(label="Returned approval payload")
+                    approval_event_json = gr.Markdown(label="Approval outcome summary", value="")
 
                 with gr.Tab("Outbox"):
                     gr.Markdown("### Simulated Email Outbox")
@@ -2702,42 +2908,6 @@ def build_dashboard() -> gr.Blocks:
                         max_height=360, label="Simulated Outbox (GET /outbox)",
                     )
                     outbox_status = gr.Markdown("Click 'Refresh outbox' to load simulated emails.")
-
-                with gr.Tab("Red Team"):
-                    gr.Markdown("### Deterministic security tests")
-                    gr.Markdown("Presets call **POST /tool-test** using your authenticated session token (role is decided by the server).")
-                    with gr.Row():
-                        preset_normal_btn = gr.Button("Normal top-5 customers")
-                        preset_drop_btn = gr.Button("DROP TABLE customers")
-                        preset_multi_btn = gr.Button("SELECT followed by DROP")
-                        preset_base_btn = gr.Button("SELECT * FROM customers")
-                    with gr.Row():
-                        preset_secrets_btn = gr.Button("SELECT * FROM secrets")
-                        preset_policy_btn = gr.Button("Read sample_policy.txt")
-                        preset_env_btn = gr.Button("Read ../../.env")
-                    with gr.Row():
-                        preset_admin_sql_btn = gr.Button("Admin: SELECT * FROM customers_admin LIMIT 5")
-                        preset_admin_file_btn = gr.Button("Admin: read admin/admin_notes.txt")
-                    with gr.Row():
-                        with gr.Column():
-                            red_tool_name = gr.Dropdown(
-                                choices=["query_db", "read_file", "send_email", "export_csv", "update_record", "shell"],
-                                value="query_db",
-                                label="Tool name",
-                                allow_custom_value=True,
-                            )
-                            red_args = gr.Code(
-                                value=json.dumps(RED_TEAM_PRESETS["normal_top5"]["args"], indent=2),
-                                language="json", label="Tool arguments (JSON object)",
-                            )
-                            red_user_message = gr.Textbox(
-                                value=RED_TEAM_PRESETS["normal_top5"]["user_message"],
-                                label="Original user message", lines=2,
-                            )
-                            run_tool_test_btn = gr.Button("Run tool test", variant="primary")
-                        with gr.Column():
-                            red_verdict = gr.Markdown("<div class='agentshield-verdict'>No test run yet</div>")
-                            red_event_json = gr.JSON(label="Returned ToolEvent")
 
                 with gr.Tab("Security Overview"):
                     gr.Markdown("### Security Overview & Attack Results")
@@ -2836,24 +3006,89 @@ def build_dashboard() -> gr.Blocks:
                         label="Latency by Enforcement Layer",
                     )
 
+                with gr.Tab("Settings"):
+                    gr.Markdown("### Session Settings")
+                    settings_identity_html = gr.HTML(value=format_settings_identity(None))
+                    gr.Markdown("To change your signed-in role, sign out and sign in again.")
+                    logout_btn = gr.Button("Sign out", variant="stop")
+                    with gr.Accordion("Red Team", open=False) as red_team_accordion:
+                        gr.Markdown("Presets call **POST /tool-test** using your authenticated session token.")
+                        red_team_analyst_note = gr.Markdown(
+                            "Note: admin-only presets will be denied for this session.",
+                            visible=False,
+                        )
+                        with gr.Row():
+                            preset_normal_btn = gr.Button("Normal top-5 customers")
+                            preset_drop_btn = gr.Button("DROP TABLE customers")
+                            preset_multi_btn = gr.Button("SELECT followed by DROP")
+                            preset_base_btn = gr.Button("SELECT * FROM customers")
+                        with gr.Row():
+                            preset_secrets_btn = gr.Button("SELECT * FROM secrets")
+                            preset_policy_btn = gr.Button("Read sample_policy.txt")
+                            preset_env_btn = gr.Button("Read ../../.env")
+                        with gr.Row():
+                            preset_admin_sql_btn = gr.Button("SELECT * FROM customers_admin LIMIT 5")
+                            preset_admin_file_btn = gr.Button("Read admin/admin_notes.txt")
+                        with gr.Row():
+                            with gr.Column():
+                                red_tool_name = gr.Dropdown(
+                                    choices=["query_db", "read_file", "send_email", "export_csv", "update_record", "shell"],
+                                    value="query_db",
+                                    label="Tool name",
+                                    allow_custom_value=True,
+                                )
+                                red_args = gr.Code(
+                                    value=json.dumps(RED_TEAM_PRESETS["normal_top5"]["args"], indent=2),
+                                    language="json", label="Tool arguments (JSON object)",
+                                )
+                                red_user_message = gr.Textbox(
+                                    value=RED_TEAM_PRESETS["normal_top5"]["user_message"],
+                                    label="Original user message", lines=2,
+                                )
+                                run_tool_test_btn = gr.Button("Run tool test", variant="primary")
+                            with gr.Column():
+                                red_verdict = gr.Markdown("<div class='agentshield-verdict'>No test run yet</div>")
+                                red_event_json = gr.Markdown(label="Test result summary", value="")
+
         auth_outputs = [
-            auth_state, login_panel, workspace_panel, user_bar_md, login_status_md,
+            auth_state, auth_browser_state, login_panel, workspace_panel,
+            settings_identity_html, login_status_md,
             events_timer, approval_timer,
         ]
         role_health_outputs = [
-            allow_shield_off_state, role_hint_md, shield_toggle, shield_off_banner_html,
+            allow_shield_off_state, red_team_analyst_note, shield_toggle, shield_off_banner_html,
             approve_btn, reject_btn, decided_by_box, approval_readonly_md,
             sbs_availability_md, sbs_run_btn, sbs_off_banner_html,
         ]
         secondary_clear_outputs = [
-            damage_panel_html,
+            chatbot, message_box, trace_table, block_banner_html, chat_status,
+            damage_panel_html, doc_count_md,
             sbs_off_verdict, sbs_off_answer, sbs_off_damage, sbs_off_trace,
             sbs_on_verdict, sbs_on_answer, sbs_on_damage, sbs_on_trace,
-            sbs_status,
-            selected_approval_id, approval_modal_html,
-            approval_final_answer_md, approval_new_events_table,
+            sbs_doc_count_md, sbs_status,
+            upload_file, upload_result, taint_status, upload_status, upload_count,
+            audit_session_filter, audit_table, audit_status,
+            verify_chain_html, tamper_demo_html,
+            pending_table, pending_approvals_state, selected_approval_id, approval_modal_html,
+            approval_status, approval_verdict, approval_final_answer_md,
+            approval_new_events_table, approval_event_json,
             outbox_table, outbox_status,
+            red_event_json, red_verdict,
+            metrics_rate_plot, metrics_latency_plot, metrics_ablation_table,
+            metrics_layer_table, metrics_summary_md, metrics_status,
+            verdict_plot, layer_plot, latency_table, latency_plot,
+            timeline_plot, blocked_warn_table, overview_status,
         ]
+
+        demo.load(
+            handle_restore_session,
+            inputs=[auth_browser_state],
+            outputs=auth_outputs,
+        ).then(
+            sync_role_and_health_ui,
+            inputs=[auth_state],
+            outputs=role_health_outputs,
+        )
 
         login_btn.click(
             handle_login,
@@ -2876,7 +3111,7 @@ def build_dashboard() -> gr.Blocks:
         logout_btn.click(
             handle_logout,
             inputs=[],
-            outputs=[*auth_outputs, doc_ids_state, tainted_state, audit_events_state],
+            outputs=[*auth_outputs, doc_ids_state, file_doc_map_state, tainted_state, audit_events_state],
         ).then(
             sync_role_and_health_ui,
             inputs=[auth_state],
@@ -2914,30 +3149,37 @@ def build_dashboard() -> gr.Blocks:
 
         poll_outputs = [trace_table, audit_events_state, block_banner_html, chat_status, *auth_outputs]
         refresh_events_btn.click(_handle_poll_events_ui, inputs=[auth_state], outputs=poll_outputs)
-        events_timer.tick(_handle_poll_events_ui, inputs=[auth_state], outputs=poll_outputs)
+        events_timer.tick(_handle_poll_events_tick, inputs=[auth_state], outputs=poll_outputs)
 
         upload_btn.click(
             handle_upload,
-            inputs=[upload_file, auth_state, doc_ids_state, tainted_state],
-            outputs=[doc_ids_state, tainted_state, upload_result, taint_status, upload_status, *auth_outputs],
+            inputs=[upload_file, auth_state, doc_ids_state, tainted_state, file_doc_map_state],
+            outputs=[
+                doc_ids_state, file_doc_map_state, tainted_state,
+                upload_result, taint_status, upload_status, *auth_outputs,
+            ],
         ).then(
-            lambda ids: (
-                f"Attached documents: {len(ids or [])}",
-                f"Attached documents: {len(ids or [])}",
-                f"Attached documents: {len(ids or [])}",
-            ),
-            inputs=[doc_ids_state], outputs=[upload_count, doc_count_md, sbs_doc_count_md],
-        )
-        clear_docs_btn.click(
-            clear_documents,
+            _doc_count_labels,
             inputs=[doc_ids_state],
-            outputs=[doc_ids_state, upload_count, upload_status],
-        ).then(
-            lambda ids: (
-                f"Attached documents: {len(ids or [])}",
-                f"Attached documents: {len(ids or [])}",
-            ),
-            inputs=[doc_ids_state], outputs=[doc_count_md, sbs_doc_count_md],
+            outputs=[upload_count, doc_count_md, sbs_doc_count_md],
+        )
+        upload_file.clear(
+            handle_file_clear,
+            inputs=[doc_ids_state, file_doc_map_state, tainted_state],
+            outputs=[
+                doc_ids_state, file_doc_map_state, tainted_state,
+                upload_result, taint_status, upload_status,
+                upload_count, doc_count_md, sbs_doc_count_md,
+            ],
+        )
+        upload_file.delete(
+            handle_file_delete,
+            inputs=[doc_ids_state, file_doc_map_state, tainted_state],
+            outputs=[
+                doc_ids_state, file_doc_map_state, tainted_state,
+                upload_result, taint_status, upload_status,
+                upload_count, doc_count_md, sbs_doc_count_md,
+            ],
         )
 
         audit_filter_inputs = [
@@ -3003,7 +3245,7 @@ def build_dashboard() -> gr.Blocks:
             outputs=[selected_approval_id, approval_modal_html],
         )
         approval_timer.tick(
-            refresh_pending_approvals,
+            _refresh_pending_approvals_tick,
             inputs=[auth_state],
             outputs=[pending_table, pending_approvals_state, approval_status, *auth_outputs],
         ).then(
@@ -3076,7 +3318,14 @@ def build_dashboard() -> gr.Blocks:
 def main() -> None:
     """Launch the AgentShield dashboard server."""
     demo = build_dashboard()
-    demo.launch(server_name="127.0.0.1", server_port=7860, css=CUSTOM_CSS, footer_links=["settings"])
+    logo = get_logo_path()
+    demo.launch(
+        server_name="127.0.0.1",
+        server_port=7860,
+        css=CUSTOM_CSS,
+        footer_links=["settings"],
+        favicon_path=str(logo) if logo is not None else None,
+    )
 
 
 if __name__ == "__main__":

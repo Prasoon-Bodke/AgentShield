@@ -329,7 +329,7 @@ def create_app(*, start_models: bool = True, port: int = DEFAULT_PORT) -> FastAP
     configure_runtime_env(port=port)
 
     from app.main import app as api_app
-    from ui.dashboard import CUSTOM_CSS, build_dashboard
+    from ui.dashboard import CUSTOM_CSS, build_dashboard, get_logo_path
 
     server = FastAPI(title="AgentShield Space")
 
@@ -351,6 +351,7 @@ def create_app(*, start_models: bool = True, port: int = DEFAULT_PORT) -> FastAP
 
     server.mount(DEFAULT_API_MOUNT, api_app)
     demo = build_dashboard()
+    logo = get_logo_path()
     server = gr.mount_gradio_app(
         server,
         demo,
@@ -358,6 +359,7 @@ def create_app(*, start_models: bool = True, port: int = DEFAULT_PORT) -> FastAP
         css=CUSTOM_CSS,
         head=_BANNER_HEAD_HTML,
         footer_links=["settings"],
+        favicon_path=str(logo) if logo is not None else None,
     )
 
     if start_models:

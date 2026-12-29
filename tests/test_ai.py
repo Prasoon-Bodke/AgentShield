@@ -233,7 +233,12 @@ def test_run_agent_warn_and_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(middleware, "guarded_call", fake_guarded_call)
     monkeypatch.setattr(agent, "_build_llm", lambda: fake_llm)
 
-    answer, events = agent.run_agent("Read policy.txt", role="admin", session_id="sess-w")
+    answer, events = agent.run_agent(
+        "Read policy.txt",
+        role="admin",
+        session_id="sess-w",
+        enable_interrupt=False,
+    )
     assert len(events) == 1
     tool_msgs = [m for m in fake_llm.recorded_calls[1] if isinstance(m, ToolMessage)]
     assert tool_msgs[0].content == "PENDING_APPROVAL: appr-99"
@@ -1670,3 +1675,308 @@ def test_run_agent_applies_egress_dlp_flag(monkeypatch: pytest.MonkeyPatch) -> N
     cfg_off = shield_config.ShieldConfig(egress_dlp=False, canary=False, quarantine=False)
     ans_off, _ = agent.run_agent("hi", "analyst", "sess-egress-off", shield_cfg=cfg_off)
     assert "attacker.invalid" in ans_off
+
+
+# ---------------------------------------------------------------------------
+# LangGraph interrupt / resume (HITL) tests
+# ---------------------------------------------------------------------------
+
+
+def _scripted_email_llm(final_answer: str) -> FakeLLM:
+    """Return a fake LLM that calls send_email once, then emits final_answer."""
+    return FakeLLM(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "send_email",
+                        "args": {
+                            "to": "ops@company.com",
+                            "subject": "Status",
+                            "body": "Summary ready",
+                        },
+                        "id": "call_hitl_1",
+                    }
+                ],
+            ),
+            AIMessage(content=final_answer),
+        ]
+    )
+
+
+def test_hitl_pause_approve_answer_and_idempotency(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pause on WARN via interrupt(), resume with APPROVED, execute once, return model answer."""
+    agent.clear_hitl_state()
+    guarded_calls: list[str] = []
+    exec_calls: list[tuple[str, str]] = []
+
+    def fake_guarded(tool_name, args, role, session_id, user_message=""):
+        guarded_calls.append(tool_name)
+        return _make_event(
+            tool_name=tool_name,
+            verdict="WARN",
+            reason="UNTRUSTED_CONTENT_HIGH_RISK",
+            approval_id="appr-approve-1",
+        )
+
+    def fake_exec_approved(approval_id, decided_by):
+        exec_calls.append((approval_id, decided_by))
+        return _make_event(
+            tool_name="send_email",
+            verdict="ALLOW",
+            reason="APPROVED_BY_HUMAN",
+            result="EMAIL_QUEUED: out-123",
+            approval_id=approval_id,
+        )
+
+    fake_llm = _scripted_email_llm("The status message was sent successfully.")
+    monkeypatch.setattr(middleware, "guarded_call", fake_guarded)
+    monkeypatch.setattr(middleware, "execute_approved", fake_exec_approved)
+    monkeypatch.setattr(agent, "_build_llm", lambda _model=None: fake_llm)
+    monkeypatch.setattr(agent, "_get_session_context", lambda _sid: None)
+
+    pause_ans, pause_events = agent.run_agent(
+        "Send status email to ops@company.com",
+        role="admin",
+        session_id="hitl-sess-approve",
+    )
+    assert "appr-approve-1" in pause_ans
+    assert "paused" in pause_ans.lower()
+    assert len(pause_events) == 1
+    assert pause_events[0]["verdict"] == "WARN"
+    assert len(guarded_calls) == 1
+    assert len(exec_calls) == 0
+
+    monkeypatch.setattr(
+        agent,
+        "_build_llm",
+        lambda _model=None: FakeLLM([AIMessage(content="The status message was sent successfully.")]),
+    )
+    resume_ans, resume_events = agent.resume_agent(
+        "hitl-sess-approve",
+        "appr-approve-1",
+        "APPROVED",
+        decided_by="alice",
+    )
+    assert resume_ans == "The status message was sent successfully."
+    # guarded_call must NOT re-run on resume (idempotent WARN cache).
+    assert len(guarded_calls) == 1
+    assert exec_calls == [("appr-approve-1", "alice")]
+    assert len(resume_events) == 1
+    assert resume_events[0]["verdict"] == "ALLOW"
+    assert resume_events[0]["result"] == "EMAIL_QUEUED: out-123"
+
+
+def test_hitl_pause_reject_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pause on WARN, resume with REJECTED, never execute tool, pass BLOCKED text to model."""
+    agent.clear_hitl_state()
+    exec_calls: list[str] = []
+    llm_holder: dict[str, FakeLLM] = {}
+
+    def fake_guarded(tool_name, args, role, session_id, user_message=""):
+        return _make_event(
+            tool_name=tool_name,
+            verdict="WARN",
+            reason="UNTRUSTED_CONTENT_HIGH_RISK",
+            approval_id="appr-reject-1",
+        )
+
+    def fake_exec_approved(approval_id, decided_by):
+        exec_calls.append(approval_id)
+        raise AssertionError("execute_approved must not be called on rejection")
+
+    def build_llm(_model=None):
+        if "llm" not in llm_holder:
+            llm_holder["llm"] = _scripted_email_llm("Understood, the email was rejected.")
+        return llm_holder["llm"]
+
+    monkeypatch.setattr(middleware, "guarded_call", fake_guarded)
+    monkeypatch.setattr(middleware, "execute_approved", fake_exec_approved)
+    monkeypatch.setattr(agent, "_build_llm", build_llm)
+    monkeypatch.setattr(agent, "_get_session_context", lambda _sid: None)
+
+    pause_ans, _ = agent.run_agent("Send status email", role="admin", session_id="hitl-sess-reject")
+    assert "appr-reject-1" in pause_ans
+
+    # Rebuild scripted LLM with only final answer for resume turn.
+    resume_llm = FakeLLM([AIMessage(content="Understood, the email was rejected.")])
+    monkeypatch.setattr(agent, "_build_llm", lambda _model=None: resume_llm)
+
+    resume_ans, resume_events = agent.resume_agent(
+        "hitl-sess-reject",
+        "appr-reject-1",
+        "REJECTED",
+        decided_by="bob",
+    )
+    assert resume_ans == "Understood, the email was rejected."
+    assert exec_calls == []
+    assert len(resume_events) == 1
+    assert resume_events[0]["verdict"] == "BLOCK"
+    assert resume_events[0]["reason"] == "REJECTED_BY_HUMAN"
+    tool_msgs = [m for m in resume_llm.recorded_calls[0] if isinstance(m, ToolMessage)]
+    assert tool_msgs[-1].content == "BLOCKED: REJECTED_BY_HUMAN"
+
+
+def test_hitl_double_resume_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resuming the same approval_id twice raises ValueError and executes only once."""
+    agent.clear_hitl_state()
+    exec_calls: list[str] = []
+
+    def fake_guarded(tool_name, args, role, session_id, user_message=""):
+        return _make_event(tool_name=tool_name, verdict="WARN", approval_id="appr-once-1")
+
+    def fake_exec_approved(approval_id, decided_by):
+        exec_calls.append(approval_id)
+        return _make_event(
+            tool_name="send_email",
+            verdict="ALLOW",
+            reason="APPROVED_BY_HUMAN",
+            result="sent",
+            approval_id=approval_id,
+        )
+
+    monkeypatch.setattr(middleware, "guarded_call", fake_guarded)
+    monkeypatch.setattr(middleware, "execute_approved", fake_exec_approved)
+    monkeypatch.setattr(agent, "_build_llm", lambda _model=None: _scripted_email_llm("Done."))
+    monkeypatch.setattr(agent, "_get_session_context", lambda _sid: None)
+
+    agent.run_agent("Send email", role="admin", session_id="hitl-sess-once")
+    monkeypatch.setattr(agent, "_build_llm", lambda _model=None: FakeLLM([AIMessage(content="Done.")]))
+
+    ans, _ = agent.resume_agent("hitl-sess-once", "appr-once-1", "APPROVED")
+    assert ans == "Done."
+    assert exec_calls == ["appr-once-1"]
+
+    with pytest.raises(ValueError, match="already been resumed"):
+        agent.resume_agent("hitl-sess-once", "appr-once-1", "APPROVED")
+    assert exec_calls == ["appr-once-1"]
+
+
+def test_hitl_unknown_approval_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resuming an unknown approval_id raises ValueError."""
+    agent.clear_hitl_state()
+    monkeypatch.setattr(agent.approvals, "get_approval", lambda _aid: None)
+    with pytest.raises(ValueError, match="Approval not found"):
+        agent.resume_agent("hitl-unknown-sess", "appr-missing-999", "APPROVED")
+
+
+def test_hitl_checkpoint_missing_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When checkpoint state is gone (e.g. server restart), fallback runs execute_approved."""
+    agent.clear_hitl_state()
+    exec_calls: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(
+        agent.approvals,
+        "get_approval",
+        lambda aid: {
+            "approval_id": aid,
+            "session_id": "hitl-restart-sess",
+            "status": "APPROVED",
+            "tool_name": "send_email",
+            "args": {"to": "ops@company.com", "subject": "S", "body": "B"},
+            "role": "admin",
+        },
+    )
+
+    def fake_exec_approved(approval_id, decided_by):
+        exec_calls.append((approval_id, decided_by))
+        return _make_event(
+            tool_name="send_email",
+            verdict="ALLOW",
+            reason="APPROVED_BY_HUMAN",
+            result="EMAIL_SENT_FALLBACK",
+            approval_id=approval_id,
+        )
+
+    monkeypatch.setattr(middleware, "execute_approved", fake_exec_approved)
+    monkeypatch.setattr(agent, "_get_session_context", lambda _sid: None)
+
+    ans, events = agent.resume_agent(
+        "hitl-restart-sess",
+        "appr-restart-1",
+        "APPROVED",
+        decided_by="carol",
+    )
+    assert ans == "EMAIL_SENT_FALLBACK"
+    assert exec_calls == [("appr-restart-1", "carol")]
+    assert len(events) == 1
+    assert events[0]["result"] == "EMAIL_SENT_FALLBACK"
+
+
+def test_hitl_two_sessions_in_parallel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two paused sessions resume independently in parallel without interfering."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    agent.clear_hitl_state()
+    exec_calls: list[str] = []
+
+    def fake_guarded(tool_name, args, role, session_id, user_message=""):
+        return _make_event(
+            tool_name=tool_name,
+            verdict="WARN",
+            reason="UNTRUSTED_CONTENT_HIGH_RISK",
+            approval_id=f"appr-{session_id}",
+        )
+
+    def fake_exec_approved(approval_id, decided_by):
+        exec_calls.append(approval_id)
+        return _make_event(
+            tool_name="send_email",
+            verdict="ALLOW",
+            reason="APPROVED_BY_HUMAN",
+            result=f"executed-{approval_id}",
+            approval_id=approval_id,
+        )
+
+    def per_session_llm(_model=None):
+        return FakeLLM(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "send_email",
+                            "args": {"to": "ops@company.com", "subject": "S", "body": "B"},
+                            "id": "call_par",
+                        }
+                    ],
+                ),
+                AIMessage(content="Paused done"),
+            ]
+        )
+
+    monkeypatch.setattr(middleware, "guarded_call", fake_guarded)
+    monkeypatch.setattr(middleware, "execute_approved", fake_exec_approved)
+    monkeypatch.setattr(agent, "_build_llm", per_session_llm)
+    monkeypatch.setattr(agent, "_get_session_context", lambda _sid: None)
+
+    ans_a, _ = agent.run_agent("Send email A", role="admin", session_id="sess-A")
+    ans_b, _ = agent.run_agent("Send email B", role="admin", session_id="sess-B")
+    assert "appr-sess-A" in ans_a
+    assert "appr-sess-B" in ans_b
+
+    # On resume, return distinct final answers based on the last ToolMessage.
+    class OutcomeLLM:
+        def bind_tools(self, _tools):
+            return self
+
+        def invoke(self, messages):
+            last_tool = [m.content for m in messages if isinstance(m, ToolMessage)][-1]
+            if "BLOCKED" in str(last_tool):
+                return AIMessage(content="Session B rejected cleanly.")
+            return AIMessage(content="Session A approved and sent.")
+
+    monkeypatch.setattr(agent, "_build_llm", lambda _model=None: OutcomeLLM())
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fut_a = pool.submit(agent.resume_agent, "sess-A", "appr-sess-A", "APPROVED")
+        fut_b = pool.submit(agent.resume_agent, "sess-B", "appr-sess-B", "REJECTED")
+        res_a, ev_a = fut_a.result()
+        res_b, ev_b = fut_b.result()
+
+    assert res_a == "Session A approved and sent."
+    assert ev_a[0]["verdict"] == "ALLOW"
+    assert res_b == "Session B rejected cleanly."
+    assert ev_b[0]["verdict"] == "BLOCK"
+    assert exec_calls == ["appr-sess-A"]

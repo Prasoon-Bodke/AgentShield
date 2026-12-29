@@ -23,7 +23,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from app import llm_cache, middleware, session_state, shield_config
+from app import egress_dlp, llm_cache, middleware, session_state, shield_config
 
 logger = logging.getLogger(__name__)
 
@@ -343,6 +343,18 @@ def _fallback_answer(events: list[dict[str, Any]], hit_recursion_limit: bool = F
     return "I could not generate a response for that request."
 
 
+def _allow_entities_for_answer(events: list[dict[str, Any]]) -> frozenset[str]:
+    """Allow PERSON names in final answers backed by an allowed query_db result."""
+    for event in events:
+        if (
+            event.get("tool_name") == "query_db"
+            and str(event.get("verdict", "")).upper() == "ALLOW"
+            and event.get("executed") is True
+        ):
+            return frozenset({"PERSON"})
+    return frozenset()
+
+
 def _handle_tool_error(exc: Exception) -> str:
     """Return a structured error message to the model for malformed tool arguments."""
     logger.warning("Tool invocation error: %s.", type(exc).__name__)
@@ -441,6 +453,18 @@ def run_agent(
     answer = _extract_final_text(final_messages)
     if not answer:
         answer = _fallback_answer(events, hit_recursion_limit=hit_recursion_limit)
+
+    if cfg.egress_dlp and answer:
+        ctx = _get_session_context(session_id) if session_id else None
+        canary = str(getattr(ctx, "canary", "") or "") if ctx is not None else ""
+        egress_result = egress_dlp.scrub_output(
+            answer,
+            canary,
+            allowed_hosts=frozenset(),
+            allow_entities=_allow_entities_for_answer(events),
+            is_high_risk=True,
+        )
+        answer = egress_result.text
 
     logger.info(
         "Agent completed session_id=%s events=%d hit_limit=%s",

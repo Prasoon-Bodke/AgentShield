@@ -2168,3 +2168,39 @@ Brings Section 9 (Repo hygiene) of `scripts/preflight.py` to 4/4 PASS with zero 
 - Restart the running dashboard server to pick up the updated CSS and Settings footer link.
 
 ---
+
+## Commit #044
+- **Full Hash:** `65c2f69f2535d7144674bd5ec378c9cf53ff63d7a11180000851bd636b0d682a`
+- **Short Hash:** `65c2f69`
+- **Commit Message:** `feat(ui): persist auth, clean Settings/layout, fix file clear, use plain English`
+- **Date:** `2026-12-29 20:27:17 +0530`
+- **Author:** Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- **Objective:** Implement UI Batches 1–4 on `main`: persistent login across theme reloads, Settings tab with Sign out and collapsed Red Team tester, role/session cleanup outside Settings, working file-cross removal without the Clear button, exact `AgentShield` title with optional logo/favicon, and plain-English sentences with bracketed OWASP IDs instead of raw JSON or reason codes.
+
+**Detailed Implementation Summary**
+- **Batch 1 (Login state, Settings, Sign out, role):** Added encrypted `gr.BrowserState` (`storage_key="agentshield_auth"`, optional `BROWSER_STATE_SECRET` env var) and `demo.load` validation via `restore_session()` (`GET /events?limit=1`) so theme reloads keep valid logins, 401 returns to login, and 5xx/network errors never sign out. Split timer callbacks (`_handle_poll_events_tick`, `_refresh_pending_approvals_tick`) with `is_poll=True` so failed polls never log out. Added `Settings` tab with read-only `Signed in as <role>` / `Session ID <id>` lines and `Sign out` clearing all state and secondary panels. Removed role names and session IDs from all UI helpers outside `Settings`.
+- **Batch 2 (Attached documents):** Removed `clear_docs_btn`, `clear_documents()`, and its click wiring. Added `file_doc_map_state` tracking uploaded files to `{doc_id, filename, flagged, result_html}` and wired `upload_file.clear` and `upload_file.delete` (`gr.DeletedFileData`) to remove only the clicked document, reset the upload panel/badges, stay silent if clicked before uploading, keep backend session taint unchanged, and show the flagged/clean removal notice. Updated `handle_logout()` to clear `file_doc_map_state`.
+- **Batch 3 (Layout, title, logo, language):** Set `APP_TITLE = "AgentShield"` on `gr.Blocks(title=APP_TITLE)` and header with no subtitle. Added `get_logo_path()` / `build_header_html()` for optional `assets/logo.png` (inline data URI + `favicon_path` in `ui/dashboard.py:main()` and `app.py:create_app()`) with graceful fallback when missing. Deleted `format_role_hint()`, `role_hint_md`, and `.agentshield-role-hint` CSS. Moved Red Team tester into a collapsed `gr.Accordion("Red Team", open=False)` inside `Settings` with a non-admin note.
+- **Batch 4 (Plain English, OWASP brackets, no JSON):** Created `ui/messages.py` with `REASON_SENTENCES` covering every reason code from `app/policies.py` and `app/middleware.py`, `reason_sentence()`, `derive_owasp()`, `format_verdict_label()`, `format_tool_args_sentence()`, `describe_event()`, `describe_upload_result()`, `describe_audit_verify()`, and `describe_tamper_demo()`. Replaced `gr.JSON` displays (`approval_event_json`, `red_event_json`) with `gr.Markdown`, updated trace/audit/banner/approval/upload/verify/tamper/red-team displays to use plain English with `[ASI0X]` brackets (no brackets on `ALLOW` with no OWASP), and moved raw reason codes to `title="..."` tooltips.
+
+**Files Created/Modified/Deleted**
+- Created: `ui/messages.py`
+- Modified: `app.py`, `ui/dashboard.py`, `tests/test_dashboard.py`
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `4 files changed, 1378 insertions(+), 353 deletions(-)`.
+- Modules/classes/functions affected: `ui.messages`, `ui.dashboard`, `app.create_app`, `tests/test_dashboard.py`.
+- Technologies/dependencies involved: Gradio 6.34.0 (`gr.BrowserState`, `gr.DeletedFileData`, `gr.Accordion`, `favicon_path`), HTTPX, `pytest`.
+
+**Testing & Results**
+- `.\.venv\Scripts\python.exe -m pytest tests/test_dashboard.py -q`: `59 passed in 20.99s`.
+
+**Development Impact**
+- Fixes accidental logouts on theme switches and failed polls, centralizes identity/sign-out/red-team controls inside Settings, makes attached document removal reliable via the file cross, and presents all security events and errors in plain English with bracketed OWASP tags.
+
+**Pending Work / Next Steps**
+- Add `assets/logo.png` (recommended 256×256 or 512×512 PNG with transparent background) when ready.
+- Restart the running dashboard server to pick up the updated UI.
+
+---

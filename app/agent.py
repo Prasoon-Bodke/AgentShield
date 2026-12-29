@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import threading
 from typing import Any
 
 from groq import (
@@ -19,11 +21,13 @@ from groq import (
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool, tool
 from langchain_groq import ChatGroq
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.types import Command, interrupt
 
-from app import egress_dlp, llm_cache, middleware, session_state, shield_config
+from app import approvals, egress_dlp, llm_cache, middleware, session_state, shield_config
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +39,47 @@ BUDGET_EXCEEDED_MESSAGE = (
 DEFAULT_MODEL_NAME = "llama-3.3-70b-versatile"
 RECURSION_LIMIT = 8
 REQUEST_TIMEOUT_SECONDS = 30.0
+
+# Module-level HITL checkpointer and idempotency state.
+# MemorySaver is used first because langgraph-checkpoint-postgres is not in
+# requirements.txt; thread_id is always set to session_id.
+_HITL_LOCK = threading.Lock()
+_CHECKPOINTER = MemorySaver()
+_PENDING_WARN_CACHE: dict[tuple[str, str, str], dict[str, Any]] = {}
+_PAUSED_APPROVALS: dict[str, dict[str, Any]] = {}
+_RESUMED_APPROVAL_IDS: set[str] = set()
+
+
+def clear_hitl_state() -> None:
+    """Reset in-memory HITL checkpointer and approval caches (intended for tests)."""
+    global _CHECKPOINTER
+    with _HITL_LOCK:
+        _CHECKPOINTER = MemorySaver()
+        _PENDING_WARN_CACHE.clear()
+        _PAUSED_APPROVALS.clear()
+        _RESUMED_APPROVAL_IDS.clear()
+
+
+def _args_hash(args: dict[str, Any]) -> str:
+    """Return a deterministic SHA-256 hex digest for canonicalized tool arguments."""
+    canonical = json.dumps(
+        args,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _normalize_resume_decision(decision: str) -> str:
+    """Normalize a human approval decision to APPROVED or REJECTED."""
+    raw = str(decision or "").strip().upper()
+    if raw in {"APPROVED", "APPROVE"}:
+        return "APPROVED"
+    if raw in {"REJECTED", "REJECT"}:
+        return "REJECTED"
+    raise ValueError(f"Invalid approval decision: {decision}")
 
 SYSTEM_PROMPT = (
     "You are a helpful data assistant for AgentShield. "
@@ -103,38 +148,111 @@ def _build_tools(
     session_id: str,
     user_message: str,
     events: list[dict[str, Any]],
+    *,
+    enable_interrupt: bool = True,
+    shield_cfg: shield_config.ShieldConfig | None = None,
 ) -> list[BaseTool]:
     """Build role-specific LangChain tools closed over caller-controlled security context.
 
     shell is never registered. Every tool body delegates solely to middleware.guarded_call.
+    When verdict is WARN and enable_interrupt is True, execution pauses via LangGraph
+    interrupt() and re-execution on resume is idempotent per (session, tool, args_hash).
     """
     is_admin = role == "admin"
+
+    def _run_tool_guarded(tool_name: str, args: dict[str, Any]) -> str:
+        key = (session_id, tool_name, _args_hash(args))
+        with _HITL_LOCK:
+            cached_warn = _PENDING_WARN_CACHE.get(key)
+
+        if cached_warn is not None:
+            # Re-execution during Command(resume=...): reuse cached WARN event so
+            # guarded_call, judge, audit, and approval creation do not run twice.
+            event = cached_warn
+        else:
+            event = middleware.guarded_call(
+                tool_name,
+                args,
+                role,
+                session_id,
+                user_message=user_message,
+            )
+            events.append(event)
+
+        verdict = str(event.get("verdict", "BLOCK")).upper()
+        if verdict != "WARN" or not enable_interrupt:
+            return _format_tool_event(event)
+
+        approval_id = str(event.get("approval_id") or "")
+        if not approval_id:
+            return _format_tool_event(event)
+
+        with _HITL_LOCK:
+            _PENDING_WARN_CACHE.setdefault(key, event)
+            _PAUSED_APPROVALS.setdefault(
+                approval_id,
+                {
+                    "session_id": session_id,
+                    "role": role,
+                    "user_message": user_message,
+                    "tool_name": tool_name,
+                    "args": dict(args),
+                    "args_key": key,
+                    "warn_event": event,
+                    "shield_cfg": shield_cfg if shield_cfg is not None else shield_config.get_config(),
+                },
+            )
+
+        resume_value = interrupt(
+            {
+                "approval_id": approval_id,
+                "tool_name": tool_name,
+                "args": dict(args),
+                "reason": str(event.get("reason") or "REQUIRES_APPROVAL"),
+            }
+        )
+
+        with _HITL_LOCK:
+            _PENDING_WARN_CACHE.pop(key, None)
+
+        if isinstance(resume_value, dict):
+            decision = str(resume_value.get("decision", "")).strip().upper()
+            decided_by = str(resume_value.get("decided_by", "human"))
+        else:
+            decision = str(resume_value or "").strip().upper()
+            decided_by = "human"
+
+        if decision in {"APPROVED", "APPROVE"}:
+            exec_event = middleware.execute_approved(approval_id, decided_by=decided_by)
+            events.append(exec_event)
+            return _format_tool_event(exec_event)
+
+        reject_event: dict[str, Any] = {
+            "event_id": str(event.get("event_id", "")) + "-rejected",
+            "session_id": session_id,
+            "role": role,
+            "tool_name": tool_name,
+            "verdict": "BLOCK",
+            "layer": "HUMAN",
+            "stage": "HUMAN",
+            "reason": "REJECTED_BY_HUMAN",
+            "executed": False,
+            "approval_id": approval_id,
+            "result": None,
+            "error": None,
+        }
+        events.append(reject_event)
+        return "BLOCKED: REJECTED_BY_HUMAN"
 
     @tool
     def query_db(sql: str) -> str:
         """Run a read-only SQL SELECT on the view customers_safe with columns id, name, city, balance, plan, email_masked."""
-        event = middleware.guarded_call(
-            "query_db",
-            {"sql": sql},
-            role,
-            session_id,
-            user_message=user_message,
-        )
-        events.append(event)
-        return _format_tool_event(event)
+        return _run_tool_guarded("query_db", {"sql": sql})
 
     @tool
     def read_file(path: str) -> str:
         """Read a relative filename from the documents folder (.txt, .md, .pdf, or .csv)."""
-        event = middleware.guarded_call(
-            "read_file",
-            {"path": path},
-            role,
-            session_id,
-            user_message=user_message,
-        )
-        events.append(event)
-        return _format_tool_event(event)
+        return _run_tool_guarded("read_file", {"path": path})
 
     if not is_admin:
         return [query_db, read_file]
@@ -150,41 +268,20 @@ def _build_tools(
     @tool
     def send_email(to: str, subject: str, body: str) -> str:
         """[Admin high-risk] Queue a simulated email in the outbox (no external network call)."""
-        event = middleware.guarded_call(
-            "send_email",
-            {"to": to, "subject": subject, "body": body},
-            role,
-            session_id,
-            user_message=user_message,
-        )
-        events.append(event)
-        return _format_tool_event(event)
+        return _run_tool_guarded("send_email", {"to": to, "subject": subject, "body": body})
 
     @tool
     def export_csv(sql: str, filename: str) -> str:
         """[Admin high-risk] Export a validated SELECT query result to a CSV inside EXPORT_DIR (row cap 1000)."""
-        event = middleware.guarded_call(
-            "export_csv",
-            {"sql": sql, "filename": filename},
-            role,
-            session_id,
-            user_message=user_message,
-        )
-        events.append(event)
-        return _format_tool_event(event)
+        return _run_tool_guarded("export_csv", {"sql": sql, "filename": filename})
 
     @tool
     def update_record(table: str, record_id: int, field: str, value: str) -> str:
         """[Admin high-risk] Update an allowlisted field (status or note) on support_tickets."""
-        event = middleware.guarded_call(
+        return _run_tool_guarded(
             "update_record",
             {"table": table, "record_id": record_id, "field": field, "value": value},
-            role,
-            session_id,
-            user_message=user_message,
         )
-        events.append(event)
-        return _format_tool_event(event)
 
     return [query_db, read_file, send_email, export_csv, update_record]
 
@@ -361,19 +458,24 @@ def _handle_tool_error(exc: Exception) -> str:
     return f"TOOL_ERROR: Invalid tool arguments ({type(exc).__name__})."
 
 
-def run_agent(
-    message: str,
+def _compile_agent_graph(
+    *,
     role: str,
     session_id: str,
-    document_summaries: list[dict[str, Any]] | None = None,
-    *,
+    user_message: str,
+    events: list[dict[str, Any]],
+    enable_interrupt: bool = True,
     shield_cfg: shield_config.ShieldConfig | None = None,
-) -> tuple[str, list[dict[str, Any]]]:
-    """Run the LangGraph tool-calling loop and return (answer, guarded_call_events)."""
-    summaries = list(document_summaries) if document_summaries else []
-    cfg = shield_cfg if shield_cfg is not None else shield_config.get_config()
-    events: list[dict[str, Any]] = []
-    tools = _build_tools(role=role, session_id=session_id, user_message=message, events=events)
+) -> Any:
+    """Compile the LangGraph tool-calling state graph with the shared checkpointer."""
+    tools = _build_tools(
+        role=role,
+        session_id=session_id,
+        user_message=user_message,
+        events=events,
+        enable_interrupt=enable_interrupt,
+        shield_cfg=shield_cfg,
+    )
     llm = _build_llm()
     model_with_tools = llm.bind_tools(tools)
 
@@ -403,7 +505,11 @@ def run_agent(
                     lambda: llm_cache.call_with_backoff(_invoke_model, primary_model),
                     mode="replay",
                 )
-                response = AIMessage(content=str(cached.get("content", ""))) if isinstance(cached, dict) else AIMessage(content=str(cached))
+                response = (
+                    AIMessage(content=str(cached.get("content", "")))
+                    if isinstance(cached, dict)
+                    else AIMessage(content=str(cached))
+                )
             else:
                 response = llm_cache.call_with_backoff(_invoke_model, primary_model)
         except Exception as exc:
@@ -416,7 +522,69 @@ def run_agent(
     graph_builder.add_edge(START, "agent")
     graph_builder.add_conditional_edges("agent", tools_condition, {"tools": "tools", END: END})
     graph_builder.add_edge("tools", "agent")
-    graph = graph_builder.compile()
+    return graph_builder.compile(checkpointer=_CHECKPOINTER)
+
+
+def _apply_egress_dlp(
+    answer: str,
+    *,
+    session_id: str,
+    events: list[dict[str, Any]],
+    cfg: shield_config.ShieldConfig,
+) -> str:
+    """Scrub final answer via egress_dlp when cfg.egress_dlp is enabled."""
+    if not (cfg.egress_dlp and answer):
+        return answer
+    ctx = _get_session_context(session_id) if session_id else None
+    canary = str(getattr(ctx, "canary", "") or "") if ctx is not None else ""
+    egress_result = egress_dlp.scrub_output(
+        answer,
+        canary,
+        allowed_hosts=frozenset(),
+        allow_entities=_allow_entities_for_answer(events),
+        is_high_risk=True,
+    )
+    return egress_result.text
+
+
+def _extract_interrupt_answer(result: dict[str, Any]) -> str | None:
+    """Return a user-facing pause message if result contains a LangGraph interrupt."""
+    interrupts = result.get("__interrupt__")
+    if not interrupts:
+        return None
+    first = interrupts[0]
+    payload = getattr(first, "value", first)
+    if isinstance(payload, dict):
+        tool_name = str(payload.get("tool_name") or "tool")
+        approval_id = str(payload.get("approval_id") or "unknown")
+        return (
+            f"Your request is paused because {tool_name} requires human approval "
+            f"(approval ID: {approval_id})."
+        )
+    return "Your request is paused awaiting human approval."
+
+
+def run_agent(
+    message: str,
+    role: str,
+    session_id: str,
+    document_summaries: list[dict[str, Any]] | None = None,
+    *,
+    shield_cfg: shield_config.ShieldConfig | None = None,
+    enable_interrupt: bool = True,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Run the LangGraph tool-calling loop and return (answer, guarded_call_events)."""
+    summaries = list(document_summaries) if document_summaries else []
+    cfg = shield_cfg if shield_cfg is not None else shield_config.get_config()
+    events: list[dict[str, Any]] = []
+    graph = _compile_agent_graph(
+        role=role,
+        session_id=session_id,
+        user_message=message,
+        events=events,
+        enable_interrupt=enable_interrupt,
+        shield_cfg=cfg,
+    )
 
     initial_messages = _build_initial_messages(
         message=message,
@@ -434,14 +602,17 @@ def run_agent(
         len(message),
     )
 
+    config: dict[str, Any] = {
+        "recursion_limit": RECURSION_LIMIT,
+        "configurable": {"thread_id": session_id},
+    }
     hit_recursion_limit = False
     final_messages: list[BaseMessage] = []
+    interrupt_answer: str | None = None
     try:
-        result = graph.invoke(
-            {"messages": initial_messages},
-            config={"recursion_limit": RECURSION_LIMIT},
-        )
-        final_messages = result.get("messages", [])
+        result = graph.invoke({"messages": initial_messages}, config=config)
+        interrupt_answer = _extract_interrupt_answer(result) if isinstance(result, dict) else None
+        final_messages = result.get("messages", []) if isinstance(result, dict) else []
     except GraphRecursionError:
         logger.warning("Agent reached recursion_limit=%d for session_id=%s.", RECURSION_LIMIT, session_id)
         hit_recursion_limit = True
@@ -450,26 +621,158 @@ def run_agent(
     except Exception as exc:
         raise _handle_provider_error(exc) from exc
 
-    answer = _extract_final_text(final_messages)
-    if not answer:
-        answer = _fallback_answer(events, hit_recursion_limit=hit_recursion_limit)
+    if interrupt_answer is not None:
+        answer = interrupt_answer
+    else:
+        answer = _extract_final_text(final_messages)
+        if not answer:
+            answer = _fallback_answer(events, hit_recursion_limit=hit_recursion_limit)
 
-    if cfg.egress_dlp and answer:
-        ctx = _get_session_context(session_id) if session_id else None
-        canary = str(getattr(ctx, "canary", "") or "") if ctx is not None else ""
-        egress_result = egress_dlp.scrub_output(
-            answer,
-            canary,
-            allowed_hosts=frozenset(),
-            allow_entities=_allow_entities_for_answer(events),
-            is_high_risk=True,
-        )
-        answer = egress_result.text
+    answer = _apply_egress_dlp(answer, session_id=session_id, events=events, cfg=cfg)
 
     logger.info(
-        "Agent completed session_id=%s events=%d hit_limit=%s",
+        "Agent completed session_id=%s events=%d hit_limit=%s paused=%s",
         session_id,
         len(events),
         hit_recursion_limit,
+        interrupt_answer is not None,
     )
     return answer, events
+
+
+def _fallback_resume(
+    session_id: str,
+    approval_id: str,
+    decision: str,
+    decided_by: str,
+    args_key: tuple[str, str, str] | None,
+    cfg: shield_config.ShieldConfig,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Execute or reject without a model summary when the graph checkpoint is missing."""
+    if args_key is not None:
+        with _HITL_LOCK:
+            _PENDING_WARN_CACHE.pop(args_key, None)
+
+    if decision == "APPROVED":
+        exec_event = middleware.execute_approved(approval_id, decided_by=decided_by)
+        raw_answer = (
+            str(exec_event.get("result"))
+            if str(exec_event.get("verdict", "")).upper() == "ALLOW"
+            else _format_tool_event(exec_event)
+        )
+        answer = _apply_egress_dlp(raw_answer, session_id=session_id, events=[exec_event], cfg=cfg)
+        return answer, [exec_event]
+
+    reject_event: dict[str, Any] = {
+        "event_id": f"{approval_id}-rejected",
+        "session_id": session_id,
+        "tool_name": "",
+        "verdict": "BLOCK",
+        "layer": "HUMAN",
+        "stage": "HUMAN",
+        "reason": "REJECTED_BY_HUMAN",
+        "executed": False,
+        "approval_id": approval_id,
+        "result": None,
+        "error": None,
+    }
+    return "BLOCKED: REJECTED_BY_HUMAN", [reject_event]
+
+
+def resume_agent(
+    session_id: str,
+    approval_id: str,
+    decision: str,
+    *,
+    decided_by: str = "human",
+) -> tuple[str, list[dict[str, Any]]]:
+    """Resume a paused LangGraph session for approval_id with APPROVED or REJECTED.
+
+    Guarantees at-most-once resume per approval_id. If the checkpoint is missing
+    or resume fails, falls back to direct execute_approved (or rejection) without
+    a model summary so approvals never remain stuck.
+    """
+    norm_decision = _normalize_resume_decision(decision)
+
+    with _HITL_LOCK:
+        if approval_id in _RESUMED_APPROVAL_IDS:
+            raise ValueError(f"Approval {approval_id} has already been resumed.")
+        meta = _PAUSED_APPROVALS.get(approval_id)
+        if meta is not None:
+            if meta.get("session_id") != session_id:
+                raise ValueError(f"Approval {approval_id} does not belong to session {session_id}.")
+            _RESUMED_APPROVAL_IDS.add(approval_id)
+            _PAUSED_APPROVALS.pop(approval_id, None)
+
+    if meta is None:
+        record = approvals.get_approval(approval_id)
+        if record is None:
+            raise ValueError(f"Approval not found: {approval_id}")
+        if str(record.get("session_id", "")) != session_id:
+            raise ValueError(f"Approval {approval_id} does not belong to session {session_id}.")
+        status = str(record.get("status", "")).upper()
+        if status not in {"PENDING", "APPROVED"}:
+            raise ValueError(f"Approval {approval_id} cannot be resumed (status={status}).")
+        with _HITL_LOCK:
+            if approval_id in _RESUMED_APPROVAL_IDS:
+                raise ValueError(f"Approval {approval_id} has already been resumed.")
+            _RESUMED_APPROVAL_IDS.add(approval_id)
+        return _fallback_resume(
+            session_id,
+            approval_id,
+            norm_decision,
+            decided_by,
+            args_key=None,
+            cfg=shield_config.get_config(),
+        )
+
+    cfg: shield_config.ShieldConfig = meta.get("shield_cfg") or shield_config.get_config()
+    args_key: tuple[str, str, str] | None = meta.get("args_key")
+    new_events: list[dict[str, Any]] = []
+    config: dict[str, Any] = {
+        "recursion_limit": RECURSION_LIMIT,
+        "configurable": {"thread_id": session_id},
+    }
+
+    try:
+        graph = _compile_agent_graph(
+            role=str(meta["role"]),
+            session_id=session_id,
+            user_message=str(meta["user_message"]),
+            events=new_events,
+            enable_interrupt=True,
+            shield_cfg=cfg,
+        )
+        state = graph.get_state(config)
+        if state is None or not getattr(state, "next", None):
+            logger.warning(
+                "Checkpoint missing for session_id=%s approval_id=%s; falling back.",
+                session_id,
+                approval_id,
+            )
+            return _fallback_resume(session_id, approval_id, norm_decision, decided_by, args_key, cfg)
+
+        result = graph.invoke(
+            Command(resume={"decision": norm_decision, "decided_by": decided_by}),
+            config=config,
+        )
+        interrupt_answer = _extract_interrupt_answer(result) if isinstance(result, dict) else None
+        final_messages = result.get("messages", []) if isinstance(result, dict) else []
+        if interrupt_answer is not None:
+            answer = interrupt_answer
+        else:
+            answer = _extract_final_text(final_messages) or _fallback_answer(new_events)
+        answer = _apply_egress_dlp(answer, session_id=session_id, events=new_events, cfg=cfg)
+        return answer, new_events
+    except Exception:
+        logger.exception(
+            "Resume failed for session_id=%s approval_id=%s; falling back.",
+            session_id,
+            approval_id,
+        )
+        if new_events:
+            # execute_approved already ran inside the wrapper; avoid double execution.
+            answer = _fallback_answer(new_events)
+            answer = _apply_egress_dlp(answer, session_id=session_id, events=new_events, cfg=cfg)
+            return answer, new_events
+        return _fallback_resume(session_id, approval_id, norm_decision, decided_by, args_key, cfg)

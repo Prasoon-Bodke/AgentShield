@@ -2088,3 +2088,47 @@ Brings Section 9 (Repo hygiene) of `scripts/preflight.py` to 4/4 PASS with zero 
 - Pin `presidio-analyzer`, `presidio-anonymizer`, `spacy`, and `en-core-web-sm` in `requirements.txt` if approved.
 
 ---
+
+### Commit #042 – feat(agent): add LangGraph interrupt and resume for human approvals
+
+- **Full Commit Hash:** `c81921aba106ce7d5d84b3f20e1bb8d5aa177cf7bbbce35f78d5d0dc92df1fa9`
+- **Short Hash:** `c81921a`
+- **Commit Message:** `feat(agent): add LangGraph interrupt and resume for human approvals`
+- **Date:** `2026-12-29 14:24:39 +0530`
+- **Author:** Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- **Objective:** Implement human-in-the-loop pause/resume in `app/agent.py` using LangGraph `MemorySaver`, `interrupt()`, and `Command(resume=...)` with idempotent WARN handling, checkpoint-missing fallback, and at-most-once concurrent resume safety.
+
+**Detailed Implementation Summary**
+- Compiled the LangGraph `StateGraph` in `_compile_agent_graph` with module-level `_CHECKPOINTER = MemorySaver()` and `config={"configurable": {"thread_id": session_id}, "recursion_limit": RECURSION_LIMIT}`. (`langgraph-checkpoint-postgres` is not installed in `requirements.txt`, so `MemorySaver` is used first.)
+- Updated tool wrappers (`_run_tool_guarded`) to pause via `interrupt({"approval_id", "tool_name", "args", "reason"})` when `guarded_call` returns `verdict == "WARN"` and `enable_interrupt=True`.
+- Added idempotency before `interrupt()`: caches the WARN event in `_PENDING_WARN_CACHE` keyed by `(session_id, tool_name, sha256(canonical_args))` so re-executing the tool node on `Command(resume=...)` skips re-calling `guarded_call` (no duplicate judge call, audit write, or approval creation).
+- Added `resume_agent(session_id, approval_id, decision, *, decided_by="human") -> tuple[str, list[dict[str, Any]]]`:
+  - Enforces at-most-once resume under `_HITL_LOCK` via `_RESUMED_APPROVAL_IDS` and validates `session_id` ownership.
+  - On `APPROVED`, resumes with `Command(resume=...)`; the wrapper calls `middleware.execute_approved` and returns its result to the model, then applies `egress_dlp.scrub_output` to the final answer.
+  - On `REJECTED`, resumes with `Command(resume=...)`, returns `BLOCKED: REJECTED_BY_HUMAN` to the model, and never calls `execute_approved`.
+  - If the checkpoint is missing (e.g. server restart) or resume fails before execution, falls back via `_fallback_resume` to `middleware.execute_approved` (or rejection) without a model summary so approvals never remain stuck.
+- Added `clear_hitl_state()` for clean test isolation and extracted `_apply_egress_dlp` and `_extract_interrupt_answer`.
+- Added 6 HITL tests in `tests/test_ai.py` (pause/approve/answer + idempotency, pause/reject/answer, double resume refused, unknown approval, checkpoint missing fallback, two sessions in parallel) and updated `test_run_agent_warn_and_fallback` to pass `enable_interrupt=False`.
+
+**Files Created/Modified/Deleted**
+- Created: None
+- Modified: `app/agent.py`, `tests/test_ai.py`
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `2 files changed, 690 insertions(+), 77 deletions(-)`.
+- Modules/classes/functions affected: `app.agent._compile_agent_graph`, `app.agent._build_tools`, `app.agent.run_agent`, `app.agent.resume_agent`, `app.agent._fallback_resume`, `app.agent.clear_hitl_state`.
+- Technologies/dependencies involved: LangGraph (`MemorySaver`, `interrupt`, `Command`), `threading.Lock`, `hashlib`, `pytest`.
+
+**Testing & Results**
+- `.venv\Scripts\python.exe -m pytest tests/test_ai.py -q`: `80 passed, 1 warning in 10.48s`.
+
+**Development Impact**
+- Enables true pause/resume human-in-the-loop approval execution in `app/agent.py` with isolated per-session checkpoints and safe fallback when in-memory checkpoints are lost.
+
+**Pending Work / Next Steps**
+- Wire `app/main.py` (Member 2) `/approvals/{approval_id}/decision` to call `agent.resume_agent(...)` if full HTTP-level resume is desired.
+- For multi-process persistence, evaluate adding `langgraph-checkpoint-postgres` with `prepare_threshold=None` after dependency approval.
+- Member 2/3 (`app/middleware.py`, `app/audit.py`, `app/approvals.py`) can additionally add DB-level idempotency keys (`ON CONFLICT (event_id) DO NOTHING` and unique pending approval per `(session_id, tool_name, args_hash)`).
+
+---

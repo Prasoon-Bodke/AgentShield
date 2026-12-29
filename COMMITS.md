@@ -2132,3 +2132,39 @@ Brings Section 9 (Repo hygiene) of `scripts/preflight.py` to 4/4 PASS with zero 
 - Member 2/3 (`app/middleware.py`, `app/audit.py`, `app/approvals.py`) can additionally add DB-level idempotency keys (`ON CONFLICT (event_id) DO NOTHING` and unique pending approval per `(session_id, tool_name, args_hash)`).
 
 ---
+
+## Commit #043
+- **Full Hash:** `7898115d2a3fd92c7460cd0499020c18111b7010a8ada171cc7f2c4be6b731a3`
+- **Short Hash:** `7898115`
+- **Commit Message:** `fix(ui): fix masked text contrast and enable settings theme toggle`
+- **Date:** `2026-12-29 19:41:45 +0530`
+- **Author:** Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- **Objective:** Fix masked/invisible text in custom AgentShield UI panels caused by missing explicit foreground colors and Gradio dark-mode inheritance, and enable the Gradio Settings footer link so users can toggle Light / Dark / System mode.
+
+**Detailed Implementation Summary**
+- Added explicit light-mode text colors to `.agentshield-user-bar`, `.agentshield-quarantine-box`, and `.agentshield-sbs-col`, tightened `.agentshield-muted` contrast, and switched `.agentshield-header` / `.agentshield-login-card` borders to `var(--border-color-primary, #d1d5db)`.
+- Added `color: inherit` rules for nested `b`, `strong`, and `code` elements inside custom AgentShield panels (and table cells inside damage panels) plus subtle tinted pill backgrounds for inline `code`.
+- Added `.dark` theme overrides for `.agentshield-user-bar`, `.agentshield-role-hint`, `.agentshield-quarantine-box`, `.agentshield-sbs-col`, `.agentshield-readonly-note`, `.agentshield-block-banner`, `.agentshield-chain-bad`, `.agentshield-chain-ok`, `.agentshield-damage-panel`, `.agentshield-damage-ok`, `.agentshield-approval-modal`, damage table borders, inline `code` backgrounds, and `.agentshield-muted`.
+- Changed `footer_links=[]` to `footer_links=["settings"]` in `ui/dashboard.py:main()` and `app.py:create_app()` to expose Gradio's Settings menu (light/dark mode toggle).
+- Updated `tests/test_dashboard.py` (`test_dashboard_main_enables_settings_footer_link`) and added `test_custom_css_supports_light_and_dark_mode_contrast`.
+
+**Files Created/Modified/Deleted**
+- Created: None
+- Modified: `app.py`, `ui/dashboard.py`, `tests/test_dashboard.py`
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `3 files changed, 58 insertions(+), 11 deletions(-)`.
+- Modules/classes/functions affected: `ui.dashboard.CUSTOM_CSS`, `ui.dashboard.main`, `app.create_app`, `tests/test_dashboard.py`.
+- Technologies/dependencies involved: Gradio 6.26.0, CSS light/dark selectors (`.dark`), `pytest`.
+
+**Testing & Results**
+- `.\.venv\Scripts\pytest.exe tests/test_dashboard.py -q`: `44 passed in 7.30s`.
+
+**Development Impact**
+- Eliminates masked text inside the signed-in user bar, role hint bar, and other custom AgentShield panels in both light and dark modes, and gives users direct access to theme switching via Gradio Settings.
+
+**Pending Work / Next Steps**
+- Restart the running dashboard server to pick up the updated CSS and Settings footer link.
+
+---

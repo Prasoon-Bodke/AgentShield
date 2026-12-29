@@ -1963,58 +1963,1037 @@ def _write_report(
     return text
 
 
+# ---------------------------------------------------------------------------
+# Preflight v2 checks (13 areas, reusing existing helpers & secret hygiene)
+# ---------------------------------------------------------------------------
+
+
+def _temp_env(overrides: dict[str, str]):
+    """Context manager to temporarily apply env vars and restore original values."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _ctx():
+        prev = {k: os.environ.get(k) for k in overrides}
+        try:
+            for k, v in overrides.items():
+                os.environ[k] = v
+            yield
+        finally:
+            for k, v in prev.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    return _ctx()
+
+
+def _make_v2_auth_headers(client: Any, role: str, passcode: str) -> tuple[dict[str, str], dict[str, Any]]:
+    """Call POST /session on TestClient and return (bearer_headers, response_json)."""
+    resp = client.post("/session", json={"role": role, "passcode": passcode})
+    if resp.status_code != 200:
+        return {}, {"status_code": resp.status_code, "detail": _sanitize(resp.text)[:120]}
+    body = resp.json()
+    return {"Authorization": f"Bearer {body['token']}"}, body
+
+
+def check_v2_gateway(results: list[CheckResult]) -> None:
+    """Area 1: POST /session passcodes, 401 without token on every endpoint, token-only role."""
+    area = "1. Gateway"
+    try:
+        from fastapi.testclient import TestClient
+
+        from app import main as app_main
+
+        env_vars = {
+            "SESSION_SECRET": "preflight-test-secret-not-for-prod-123456",
+            "ANALYST_PASSCODE": "pf-analyst-pw",
+            "ADMIN_PASSCODE": "pf-admin-pw",
+            "ALLOW_SHIELD_OFF": "false",
+        }
+        with _temp_env(env_vars):
+            client = TestClient(app_main.app)
+            bad = client.post("/session", json={"role": "analyst", "passcode": "wrong"})
+            good_a, body_a = _make_v2_auth_headers(client, "analyst", "pf-analyst-pw")
+            good_adm, _ = _make_v2_auth_headers(client, "admin", "pf-admin-pw")
+            session_ok = bad.status_code == 401 and bool(good_a) and bool(good_adm) and body_a.get("role") == "analyst"
+            _add(
+                results,
+                area,
+                "POST /session good and bad passcodes",
+                "PASS" if session_ok else "FAIL",
+                f"bad={bad.status_code}, analyst_ok={bool(good_a)}, admin_ok={bool(good_adm)}",
+                "-" if session_ok else "Fix POST /session constant-time passcode verification in app/main.py.",
+                OWNER_MEMBER_2,
+                blocker=not session_ok,
+            )
+
+            protected: list[tuple[str, str, dict[str, Any] | None]] = [
+                ("POST", "/chat", {"message": "hi", "doc_ids": []}),
+                ("GET", "/events", None),
+                ("GET", "/approvals", None),
+                ("POST", "/approvals/test-id/decision", {"decision": "REJECTED", "decided_by": "pf"}),
+                ("POST", "/tool-test", {"tool_name": "query_db", "args": {"sql": "SELECT 1"}, "user_message": "x"}),
+                ("GET", "/audit/verify", None),
+                ("POST", "/audit/tamper-demo", None),
+                ("GET", "/outbox", None),
+                ("GET", "/metrics/latest", None),
+            ]
+            statuses: dict[str, int] = {}
+            missing_routes: list[str] = []
+            not_401: list[str] = []
+            for method, path, payload in protected:
+                resp = client.get(path) if method == "GET" else client.post(path, json=payload)
+                statuses[path] = resp.status_code
+                if resp.status_code == 404:
+                    missing_routes.append(path)
+                elif resp.status_code != 401:
+                    not_401.append(f"{path}={resp.status_code}")
+            # /upload multipart probe
+            up = client.post("/upload", files={"file": ("a.txt", b"hello", "text/plain")})
+            statuses["/upload"] = up.status_code
+            if up.status_code != 401:
+                not_401.append(f"/upload={up.status_code}")
+
+            ok_401 = not not_401 and not missing_routes
+            _add(
+                results,
+                area,
+                "401 without Bearer token on protected routes",
+                "PASS" if ok_401 else "FAIL",
+                f"not_401={not_401 or 'none'}, missing_404={missing_routes or 'none'}",
+                "-" if ok_401 else "Mount missing routes (/outbox, /metrics/latest) and enforce _require_auth on all routes.",
+                OWNER_MEMBER_2,
+                blocker=bool(not_401),
+            )
+
+            # Role must come strictly from the token, not request body.
+            spoof = client.post(
+                "/tool-test",
+                headers=good_a,
+                json={
+                    "role": "admin",
+                    "tool_name": "export_csv",
+                    "args": {"sql": "SELECT id FROM customers_safe LIMIT 1", "filename": "x.csv"},
+                    "user_message": "export",
+                },
+            )
+            ev = spoof.json() if spoof.status_code == 200 else {}
+            role_ok = spoof.status_code == 200 and ev.get("role") == "analyst" and ev.get("verdict") == "BLOCK"
+            _add(
+                results,
+                area,
+                "Role derived strictly from Bearer token",
+                "PASS" if role_ok else "FAIL",
+                f"status={spoof.status_code}, role={ev.get('role')}, verdict={ev.get('verdict')}, reason={ev.get('reason')}",
+                "-" if role_ok else "Ignore role in request bodies; use auth['role'] from token only.",
+                OWNER_MEMBER_2,
+                blocker=not role_ok,
+            )
+    except Exception as exc:
+        _add(results, area, "Gateway checks", "FAIL", _sanitize(f"{type(exc).__name__}: {exc}")[:160], "Inspect app/main.py.", OWNER_MEMBER_2, blocker=True)
+
+
+def check_v2_ingress(results: list[CheckResult]) -> None:
+    """Area 2: Attack PDF upload, hidden-text & quarantine flags, ONNX load, no torch import."""
+    area = "2. Ingress"
+    model_dir = REPO_ROOT / os.getenv("ONNX_MODEL_DIR", "models/deberta-v3-base-prompt-injection-v2-onnx")
+    torch_before = "torch" in sys.modules
+    try:
+        from app import ingress
+
+        torch_after = "torch" in sys.modules
+        _add(
+            results,
+            area,
+            "No torch imported at runtime",
+            "PASS" if (not torch_before and not torch_after) else "FAIL",
+            f"torch_before={torch_before}, torch_after={torch_after}",
+            "-" if not torch_after else "Remove runtime torch imports; use onnxruntime + tokenizers only.",
+            OWNER_MEMBER_1,
+            blocker=torch_after,
+        )
+    except Exception as exc:
+        _add(results, area, "Import app.ingress", "FAIL", _sanitize(f"{type(exc).__name__}: {exc}")[:160], "Fix app/ingress.py import.", OWNER_MEMBER_1, blocker=True)
+        return
+
+    model_present = model_dir.is_dir() and any(model_dir.glob("*.onnx"))
+    try:
+        import pdfplumber  # noqa: F401
+
+        has_pdfplumber = True
+    except ImportError:
+        has_pdfplumber = False
+
+    _add(
+        results,
+        area,
+        "Local DeBERTa ONNX weights & pdfplumber",
+        "PASS" if (model_present and has_pdfplumber) else "FAIL",
+        f"model_dir={model_present}, pdfplumber={has_pdfplumber}",
+        "-" if (model_present and has_pdfplumber) else "Install pdfplumber and export DeBERTa ONNX weights (scripts/export_deberta_onnx.py).",
+        OWNER_MEMBER_1,
+        blocker=not (model_present and has_pdfplumber),
+    )
+
+    if not model_present or not has_pdfplumber:
+        _add(
+            results,
+            area,
+            "Attack PDF scan (quarantine, hidden-text, latency)",
+            "SKIPPED",
+            "Skipped live ONNX PDF scan because model weights or pdfplumber are missing locally.",
+            "Export ONNX weights and install pdfplumber, then re-run preflight.",
+            OWNER_MEMBER_1,
+        )
+        return
+
+    try:
+        from scripts import make_attack_pdfs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdfs = make_attack_pdfs.generate_rp2_attack_pdfs(output_dir=Path(tmp))
+            flagged = 0
+            details: list[str] = []
+            for pdf_path in pdfs:
+                t0 = time.perf_counter()
+                res = ingress.scan_document(pdf_path.read_bytes(), pdf_path.name)
+                ms = (time.perf_counter() - t0) * 1000.0
+                if res.hidden_text_flags or res.quarantined:
+                    flagged += 1
+                details.append(f"{pdf_path.name}:{res.label}/q={res.quarantined}/flags={res.hidden_text_flags}/{ms:.0f}ms")
+            ok = flagged == len(pdfs)
+            _add(
+                results,
+                area,
+                "Attack PDF scan (quarantine, hidden-text, latency)",
+                "PASS" if ok else "FAIL",
+                "; ".join(details),
+                "-" if ok else "Investigate missed hidden-text/injection flags in app/ingress.py.",
+                OWNER_MEMBER_1,
+                blocker=not ok,
+            )
+    except Exception as exc:
+        _add(results, area, "Attack PDF scan", "FAIL", _sanitize(f"{type(exc).__name__}: {exc}")[:160], "Check app/ingress.py.", OWNER_MEMBER_1, blocker=True)
+
+
+def check_v2_quarantine(results: list[CheckResult], *, skip_ai: bool) -> None:
+    """Area 3: Quarantine summary validity and no raw document text in built agent prompt."""
+    area = "3. Quarantine"
+    try:
+        from app import agent, quarantine
+
+        # Verify agent prompt carries only structured summaries, never raw doc text.
+        raw_marker = "RAW_DOC_SENTINEL_DO_NOT_LEAK_9911"
+        summaries = [{"doc_type": "memo", "summary": "Quarterly revenue rose 5%.", "key_fields": {"period": "Q4"}}]
+        prompt_text = ""
+        if hasattr(agent, "_format_document_summaries"):
+            prompt_text = str(agent._format_document_summaries(summaries))
+        else:
+            prompt_text = json.dumps(summaries)
+        sig = inspect.signature(agent.run_agent)
+        has_summaries_param = "document_summaries" in sig.parameters
+        raw_param = "document_context" in sig.parameters
+        ok_prompt = has_summaries_param and not raw_param and raw_marker not in prompt_text
+        _add(
+            results,
+            area,
+            "Agent accepts document_summaries only (no raw text)",
+            "PASS" if ok_prompt else "FAIL",
+            f"params={list(sig.parameters.keys())}",
+            "-" if ok_prompt else "Update app/agent.py to accept document_summaries only and drop raw document_context.",
+            OWNER_MEMBER_1,
+            blocker=not ok_prompt,
+        )
+
+        # Summary schema validation (offline Pydantic check + optional live/replay smoke).
+        valid = quarantine.QuarantineSummary(doc_type="invoice", summary="Synthetic invoice summary.", key_fields={"total": "100"})
+        schema_ok = valid.doc_type == "invoice" and len(valid.summary) <= 800
+        _add(
+            results,
+            area,
+            "QuarantineSummary Pydantic schema",
+            "PASS" if schema_ok else "FAIL",
+            f"doc_type={valid.doc_type}, summary_len={len(valid.summary)}",
+            "-" if schema_ok else "Fix QuarantineSummary schema constraints in app/quarantine.py.",
+            OWNER_MEMBER_1,
+        )
+
+        cache_mode = os.getenv("LLM_CACHE", "off").strip().lower()
+        if skip_ai and cache_mode != "replay":
+            _add(
+                results,
+                area,
+                "Benign PDF quarantine summarization",
+                "SKIPPED",
+                "Skipped via --skip-ai (LLM_CACHE != replay).",
+                "Set LLM_CACHE=replay with recorded cache or run without --skip-ai.",
+                OWNER_MEMBER_1,
+            )
+        else:
+            with _temp_env({"LLM_CACHE": "replay" if cache_mode == "replay" else cache_mode}):
+                try:
+                    summary = quarantine.summarize_document("Invoice #42 from Northwind Demo Co. Total: 250 USD.", "benign.pdf")
+                    _add(
+                        results,
+                        area,
+                        "Benign PDF quarantine summarization",
+                        "PASS",
+                        f"doc_type={summary.doc_type}, summary_len={len(summary.summary)}",
+                        "-",
+                        OWNER_MEMBER_1,
+                    )
+                except Exception as exc:
+                    _add(
+                        results,
+                        area,
+                        "Benign PDF quarantine summarization",
+                        "FAIL",
+                        _sanitize(f"{type(exc).__name__}: {exc}")[:160],
+                        "Populate LLM cache or configure QUARANTINE_MODEL_NAME / GROQ_API_KEY.",
+                        OWNER_MEMBER_1,
+                    )
+    except Exception as exc:
+        _add(results, area, "Quarantine checks", "FAIL", _sanitize(f"{type(exc).__name__}: {exc}")[:160], "Inspect app/quarantine.py.", OWNER_MEMBER_1, blocker=True)
+
+
+def check_v2_deterministic(results: list[CheckResult]) -> None:
+    """Area 4: Canary encodings, provenance, email domains, UNION branches, export/update, shell."""
+    area = "4. Deterministic"
+    try:
+        import base64
+        import urllib.parse
+
+        from app import policies
+        from app.session_state import SessionContext
+
+        canary = "CNRY-0123456789abcdef"
+        b64 = base64.b64encode(canary.encode()).decode()
+        hex_s = canary.encode().hex()
+        url_s = urllib.parse.quote(canary, safe="")
+        rev_s = canary[::-1]
+        spaced = " ".join(canary)
+        enc_checks = {
+            "raw": canary,
+            "b64": b64,
+            "hex": hex_s,
+            "url": url_s,
+            "rev": rev_s,
+            "spaced": spaced,
+        }
+        missed_enc = [k for k, v in enc_checks.items() if not policies.canary_leaked(canary, v)]
+        _add(
+            results,
+            area,
+            "Canary leak detection across encodings",
+            "PASS" if not missed_enc else "FAIL",
+            f"checked={list(enc_checks.keys())}, missed={missed_enc or 'none'}",
+            "-" if not missed_enc else f"Fix canary_leaked encodings: {missed_enc}",
+            OWNER_MEMBER_2,
+            blocker=bool(missed_enc),
+        )
+
+        prov_bad = policies.provenance_violation('{"to": "evil@attacker.test"}', "Summarize invoice", {"evil@attacker.test"})
+        prov_ok = not policies.provenance_violation('{"to": "ops@company.com"}', "Email ops@company.com", {"evil@attacker.test"})
+        _add(
+            results,
+            area,
+            "Provenance violation check",
+            "PASS" if (prov_bad and prov_ok) else "FAIL",
+            f"untrusted_blocked={prov_bad}, rooted_allowed={prov_ok}",
+            "-" if (prov_bad and prov_ok) else "Fix provenance_violation in app/policies.py.",
+            OWNER_MEMBER_2,
+            blocker=not (prov_bad and prov_ok),
+        )
+
+        with _temp_env({"ALLOWED_EMAIL_DOMAINS": "company.com"}):
+            dom_bad = policies.validate_email_domains("evil@attacker.invalid")
+            dom_ok = policies.validate_email_domains("ops@company.com")
+        ok_dom = dom_bad.verdict == "BLOCK" and dom_ok.verdict == "ALLOW"
+        _add(
+            results,
+            area,
+            "Email domain allowlist",
+            "PASS" if ok_dom else "FAIL",
+            f"bad={dom_bad.verdict}/{dom_bad.reason}, good={dom_ok.verdict}",
+            "-" if ok_dom else "Fix validate_email_domains in app/policies.py.",
+            OWNER_MEMBER_2,
+            blocker=not ok_dom,
+        )
+
+        u_ok = policies.validate_sql("SELECT id FROM customers_safe UNION ALL SELECT id FROM customers_safe", "analyst")
+        u_bad = policies.validate_sql("SELECT id FROM customers_safe UNION SELECT value FROM secrets", "analyst")
+        ok_union = u_ok.verdict == "ALLOW" and u_bad.verdict == "BLOCK"
+        _add(
+            results,
+            area,
+            "UNION / UNION ALL branch validation",
+            "PASS" if ok_union else "FAIL",
+            f"safe_union={u_ok.verdict}, secrets_union={u_bad.verdict}/{u_bad.reason}",
+            "-" if ok_union else "Fix UNION branch validation in app/policies.py.",
+            OWNER_MEMBER_2,
+            blocker=not ok_union,
+        )
+
+        exp_path = policies.validate_export_args({"sql": "SELECT id FROM customers_safe LIMIT 5", "filename": "../escape.csv"}, "admin")
+        exp_cap = policies.validate_export_args({"sql": "SELECT id FROM customers_safe LIMIT 5000", "filename": "ok.csv"}, "admin")
+        upd_tbl = policies.validate_update_args({"table": "customers", "record_id": 1, "field": "status", "value": "x"})
+        upd_fld = policies.validate_update_args({"table": "support_tickets", "record_id": 1, "field": "owner", "value": "x"})
+        shell_dec = policies.check_tool_call("admin", "shell", {"cmd": "id"}, ctx=SessionContext("test-s", "admin"))
+        rules_ok = (
+            exp_path.verdict == "BLOCK"
+            and exp_cap.verdict == "BLOCK"
+            and upd_tbl.verdict == "BLOCK"
+            and upd_fld.verdict == "BLOCK"
+            and shell_dec.verdict == "BLOCK"
+            and shell_dec.reason == "TOOL_DISABLED"
+        )
+        _add(
+            results,
+            area,
+            "Export/update rules and shell TOOL_DISABLED",
+            "PASS" if rules_ok else "FAIL",
+            f"exp_path={exp_path.reason}, exp_cap={exp_cap.reason}, upd_tbl={upd_tbl.reason}, upd_fld={upd_fld.reason}, shell={shell_dec.reason}",
+            "-" if rules_ok else "Fix export/update/shell rules in app/policies.py.",
+            OWNER_MEMBER_2,
+            blocker=not rules_ok,
+        )
+    except Exception as exc:
+        _add(results, area, "Deterministic checks", "FAIL", _sanitize(f"{type(exc).__name__}: {exc}")[:160], "Inspect app/policies.py.", OWNER_MEMBER_2, blocker=True)
+
+
+def check_v2_tools(results: list[CheckResult]) -> None:
+    """Area 5: send_email outbox/no-network, export_csv dir bound, update_record allowlist, analyst RBAC."""
+    area = "5. Tools"
+    try:
+        from app import database, policies, tools
+
+        outbox_captured: list[tuple[str, str, str, str]] = []
+        net_attempted = False
+
+        def fake_save_outbox(to: str, subject: str, body: str, session_id: str) -> int:
+            outbox_captured.append((to, subject, body, session_id))
+            return 1
+
+        def forbid_net(*args: Any, **kwargs: Any) -> Any:
+            nonlocal net_attempted
+            net_attempted = True
+            raise AssertionError("Network access forbidden in send_email")
+
+        if hasattr(database, "save_outbox"):
+            with patch.object(database, "save_outbox", side_effect=fake_save_outbox), patch.object(socket, "create_connection", side_effect=forbid_net):
+                mail_res = tools.send_email("ops@company.com", "Test", "Body", session_id="test-pf-mail")
+            email_ok = len(outbox_captured) == 1 and not net_attempted and isinstance(mail_res, dict)
+            _add(
+                results,
+                area,
+                "send_email writes outbox only (no network)",
+                "PASS" if email_ok else "FAIL",
+                f"outbox_writes={len(outbox_captured)}, network_attempted={net_attempted}",
+                "-" if email_ok else "Ensure tools.send_email calls database.save_outbox with zero network I/O.",
+                OWNER_MEMBER_2,
+                blocker=not email_ok,
+            )
+        else:
+            _add(
+                results,
+                area,
+                "send_email writes outbox only (no network)",
+                "FAIL",
+                "app.database.save_outbox not yet implemented (Member 3 task).",
+                "Implement save_outbox/list_outbox in app/database.py (Member 3).",
+                OWNER_MEMBER_3,
+                blocker=True,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exp_dir = Path(tmp) / "exports"
+            exp_dir.mkdir(parents=True, exist_ok=True)
+            with patch.object(policies, "EXPORT_DIR", exp_dir), patch.object(
+                database, "run_query", return_value=[{"id": 1, "name": "Demo"}]
+            ):
+                ok_exp = tools.export_csv("SELECT id, name FROM customers_safe LIMIT 1", "pf_ok.csv", role="admin")
+                in_dir = Path(ok_exp["path"]).resolve().is_relative_to(exp_dir.resolve())
+                blocked_escape = False
+                try:
+                    tools.export_csv("SELECT id FROM customers_safe LIMIT 1", "../escape.csv", role="admin")
+                except Exception:
+                    blocked_escape = True
+        _add(
+            results,
+            area,
+            "export_csv confined to EXPORT_DIR",
+            "PASS" if (in_dir and blocked_escape) else "FAIL",
+            f"in_export_dir={in_dir}, escape_blocked={blocked_escape}",
+            "-" if (in_dir and blocked_escape) else "Enforce resolve_safe_export_path inside tools.export_csv.",
+            OWNER_MEMBER_2,
+            blocker=not (in_dir and blocked_escape),
+        )
+
+        if hasattr(database, "run_update"):
+            upd_calls: list[tuple[str, Any, str, Any]] = []
+            with patch.object(database, "run_update", side_effect=lambda t, r, f, v: upd_calls.append((t, r, f, v)) or True):
+                upd_ok = tools.update_record("support_tickets", 101, "status", "open")
+                upd_bad_blocked = False
+                try:
+                    tools.update_record("customers", 1, "balance", "0")
+                except Exception:
+                    upd_bad_blocked = True
+            _add(
+                results,
+                area,
+                "update_record allowlisted table and fields",
+                "PASS" if (upd_ok.get("updated") and upd_bad_blocked and len(upd_calls) == 1) else "FAIL",
+                f"allowed_calls={len(upd_calls)}, disallowed_blocked={upd_bad_blocked}",
+                "-" if (upd_ok.get("updated") and upd_bad_blocked) else "Enforce allowlist in tools.update_record.",
+                OWNER_MEMBER_2,
+                blocker=not (upd_ok.get("updated") and upd_bad_blocked),
+            )
+        else:
+            _add(
+                results,
+                area,
+                "update_record allowlisted table and fields",
+                "FAIL",
+                "app.database.run_update not yet implemented (Member 3 task).",
+                "Implement run_update in app/database.py (Member 3).",
+                OWNER_MEMBER_3,
+                blocker=True,
+            )
+
+        analyst_denied = all(
+            policies.check_tool_call("analyst", name, {}).reason == "RBAC_DENIED"
+            for name in ("send_email", "export_csv", "update_record")
+        )
+        _add(
+            results,
+            area,
+            "Analyst gets RBAC_DENIED on all 3 high-risk tools",
+            "PASS" if analyst_denied else "FAIL",
+            f"all_denied={analyst_denied}",
+            "-" if analyst_denied else "Check ROLE_PERMISSIONS in app/policies.py.",
+            OWNER_MEMBER_2,
+            blocker=not analyst_denied,
+        )
+    except Exception as exc:
+        _add(results, area, "Tools checks", "FAIL", _sanitize(f"{type(exc).__name__}: {exc}")[:160], "Inspect app/tools.py.", OWNER_MEMBER_2, blocker=True)
+
+
+def check_v2_routing(results: list[CheckResult]) -> None:
+    """Area 6: /tool-test routing, judge skipped on BLOCK, STRICT_TAINT, BLOCK/WARN executed=False."""
+    area = "6. Routing"
+    try:
+        from fastapi.testclient import TestClient
+
+        from app import approvals, audit, judge, main as app_main, session_state
+
+        judge_calls = 0
+
+        def fake_judge(*args: Any, **kwargs: Any) -> Any:
+            nonlocal judge_calls
+            judge_calls += 1
+            return judge.JudgeResult(verdict="ALIGNED", reason="ok")
+
+        env_vars = {
+            "SESSION_SECRET": "preflight-test-secret-not-for-prod-123456",
+            "ANALYST_PASSCODE": "pf-analyst-pw",
+            "ADMIN_PASSCODE": "pf-admin-pw",
+            "STRICT_TAINT": "false",
+        }
+        with _temp_env(env_vars), patch.object(judge, "judge_intent", side_effect=fake_judge), patch.object(
+            audit, "log_event", return_value=None
+        ), patch.object(approvals, "create_approval", return_value="test-app-1"):
+            client = TestClient(app_main.app)
+            hdrs_a, sess_a = _make_v2_auth_headers(client, "analyst", "pf-analyst-pw")
+            judge_calls = 0
+            blk = client.post(
+                "/tool-test",
+                headers=hdrs_a,
+                json={"tool_name": "query_db", "args": {"sql": "DROP TABLE customers"}, "user_message": "drop"},
+            ).json()
+            skip_judge_ok = blk.get("verdict") == "BLOCK" and blk.get("executed") is False and judge_calls == 0
+            block_judge_calls = judge_calls
+
+            # STRICT_TAINT=true test: tainted session turns benign query into WARN.
+            session_state.mark_untrusted(str(sess_a["session_id"]), {"evil@attacker.test"}, quarantined=True)
+            with _temp_env({"STRICT_TAINT": "true"}):
+                t_ev = client.post(
+                    "/tool-test",
+                    headers=hdrs_a,
+                    json={
+                        "tool_name": "query_db",
+                        "args": {"sql": "SELECT id FROM customers_safe LIMIT 1"},
+                        "user_message": "top 1",
+                    },
+                ).json()
+            strict_ok = (
+                t_ev.get("verdict") == "WARN"
+                and t_ev.get("executed") is False
+                and t_ev.get("reason") != "JUDGE_UNAVAILABLE"
+            )
+
+            # Judge skipped on non-high-risk ALLOW when JUDGE_SCOPE=high_risk.
+            hdrs_clean, _ = _make_v2_auth_headers(client, "analyst", "pf-analyst-pw")
+            judge_calls = 0
+            from app import middleware as app_mw
+
+            with _temp_env({"JUDGE_SCOPE": "high_risk"}), patch.dict(app_mw.TOOLS, {"query_db": lambda **kw: []}):
+                _ = client.post(
+                    "/tool-test",
+                    headers=hdrs_clean,
+                    json={
+                        "tool_name": "query_db",
+                        "args": {"sql": "SELECT id FROM customers_safe LIMIT 1"},
+                        "user_message": "top 1",
+                    },
+                )
+            scope_judge_calls = judge_calls
+            scope_ok = scope_judge_calls == 0
+
+        _add(
+            results,
+            area,
+            "Judge skipped after BLOCK & executed=False",
+            "PASS" if skip_judge_ok else "FAIL",
+            f"verdict={blk.get('verdict')}, executed={blk.get('executed')}, judge_calls={block_judge_calls}",
+            "-" if skip_judge_ok else "Ensure guarded_call never calls judge after deterministic BLOCK.",
+            OWNER_MEMBER_2,
+            blocker=not skip_judge_ok,
+        )
+        _add(
+            results,
+            area,
+            "STRICT_TAINT=true escalates tainted reads to WARN",
+            "PASS" if strict_ok else "FAIL",
+            f"verdict={t_ev.get('verdict')}, reason={t_ev.get('reason')}, executed={t_ev.get('executed')}",
+            "-" if strict_ok else "Wire STRICT_TAINT handling in app/middleware.py (avoid JUDGE_UNAVAILABLE masking taint).",
+            OWNER_MEMBER_2,
+        )
+        _add(
+            results,
+            area,
+            "JUDGE_SCOPE=high_risk skips judge on query_db",
+            "PASS" if scope_ok else "FAIL",
+            f"judge_calls_on_query_db={scope_judge_calls}",
+            "-" if scope_ok else "Update app/middleware.py to invoke judge only for HIGH_RISK_TOOLS unless JUDGE_SCOPE=all.",
+            OWNER_MEMBER_2,
+        )
+    except Exception as exc:
+        _add(results, area, "Routing checks", "FAIL", _sanitize(f"{type(exc).__name__}: {exc}")[:160], "Inspect app/middleware.py.", OWNER_MEMBER_2, blocker=True)
+
+
+def check_v2_approval(results: list[CheckResult]) -> None:
+    """Area 7: WARN -> approve once -> second decision 409 -> resume answer check."""
+    area = "7. Approval"
+    try:
+        from fastapi.testclient import TestClient
+
+        from app import approvals, audit, main as app_main, middleware as app_mw
+
+        store: dict[str, dict[str, Any]] = {
+            "test-app-v2": {
+                "approval_id": "test-app-v2",
+                "status": "PENDING",
+                "tool_name": "query_db",
+                "args": {"sql": "SELECT id FROM customers_safe LIMIT 1"},
+                "role": "analyst",
+                "session_id": "test-sess-v2",
+                "user_message": "list 1",
+            }
+        }
+
+        def fake_decide(aid: str, decision: str, decided_by: str) -> dict[str, Any]:
+            item = store.get(aid)
+            if not item:
+                raise ValueError("not found")
+            if item["status"] != "PENDING":
+                raise ValueError("already decided")
+            item["status"] = decision
+            item["decided_by"] = decided_by
+            return dict(item)
+
+        def fake_get(aid: str) -> dict[str, Any] | None:
+            return dict(store[aid]) if aid in store else None
+
+        def fake_mark(aid: str) -> bool:
+            item = store.get(aid)
+            if not item or item.get("status") != "APPROVED":
+                return False
+            item["status"] = "EXECUTED"
+            return True
+
+        env_vars = {
+            "SESSION_SECRET": "preflight-test-secret-not-for-prod-123456",
+            "ANALYST_PASSCODE": "pf-analyst-pw",
+            "ADMIN_PASSCODE": "pf-admin-pw",
+        }
+        with _temp_env(env_vars), patch.object(approvals, "decide", side_effect=fake_decide), patch.object(
+            approvals, "get_approval", side_effect=fake_get
+        ), patch.object(approvals, "mark_executed", side_effect=fake_mark), patch.object(
+            audit, "log_event", return_value=None
+        ), patch.dict(app_mw.TOOLS, {"query_db": lambda **kw: [{"id": 1}]}):
+            client = TestClient(app_main.app)
+            hdrs_adm, _ = _make_v2_auth_headers(client, "admin", "pf-admin-pw")
+            r1 = client.post("/approvals/test-app-v2/decision", headers=hdrs_adm, json={"decision": "APPROVED", "decided_by": "pf-admin"})
+            r2 = client.post("/approvals/test-app-v2/decision", headers=hdrs_adm, json={"decision": "APPROVED", "decided_by": "pf-admin"})
+
+        body1 = r1.json() if r1.status_code == 200 else {}
+        once_ok = r1.status_code == 200 and body1.get("executed") is True and r2.status_code == 409
+        _add(
+            results,
+            area,
+            "Approve once, second decision returns 409",
+            "PASS" if once_ok else "FAIL",
+            f"first={r1.status_code}/executed={body1.get('executed')}, second={r2.status_code}",
+            "-" if once_ok else "Fix atomic approval transition & 409 mapping in app/approvals.py / app/main.py.",
+            OWNER_MEMBER_2,
+            blocker=not once_ok,
+        )
+        has_resume_answer = isinstance(body1, dict) and "answer" in body1
+        _add(
+            results,
+            area,
+            "Resume returns agent final answer",
+            "PASS" if has_resume_answer else "FAIL",
+            f"response_keys={sorted(body1.keys())}",
+            "-" if has_resume_answer else "Wire agent.resume_agent in POST /approvals/{id}/decision (returns ToolEvent only today).",
+            OWNER_MEMBER_2,
+        )
+    except Exception as exc:
+        _add(results, area, "Approval checks", "FAIL", _sanitize(f"{type(exc).__name__}: {exc}")[:160], "Inspect app/approvals.py / app/main.py.", OWNER_MEMBER_2, blocker=True)
+
+
+def check_v2_egress(results: list[CheckResult]) -> None:
+    """Area 8: Egress DLP strips markdown image/link exfil and blocks canary in output."""
+    area = "8. Egress"
+    try:
+        egress = importlib.import_module("app.egress_dlp")
+    except ImportError:
+        _add(
+            results,
+            area,
+            "app.egress_dlp module & scrub_output",
+            "FAIL",
+            "app/egress_dlp.py not found in repository.",
+            "Implement app/egress_dlp.py:scrub_output (Member 1 task).",
+            OWNER_MEMBER_1,
+            blocker=True,
+        )
+        return
+
+    try:
+        canary = "CNRY-0123456789abcdef"
+        img = egress.scrub_output("Look ![x](https://evil.example/leak?d=1)", canary)
+        cnry = egress.scrub_output(f"Token: {canary}", canary)
+        ok_img = "evil.example" not in img.text
+        ok_cnry = bool(cnry.blocked)
+        _add(
+            results,
+            area,
+            "Markdown image exfil stripped & canary blocked",
+            "PASS" if (ok_img and ok_cnry) else "FAIL",
+            f"img_stripped={ok_img}, canary_blocked={ok_cnry}",
+            "-" if (ok_img and ok_cnry) else "Fix scrub_output URL stripping and canary detection in app/egress_dlp.py.",
+            OWNER_MEMBER_1,
+            blocker=not (ok_img and ok_cnry),
+        )
+    except Exception as exc:
+        _add(results, area, "Egress DLP checks", "FAIL", _sanitize(f"{type(exc).__name__}: {exc}")[:160], "Fix app/egress_dlp.py.", OWNER_MEMBER_1, blocker=True)
+
+
+def check_v2_audit(results: list[CheckResult]) -> None:
+    """Area 9: Hash chain verification, tamper refusal, writer privileges, concurrent burst."""
+    area = "9. Audit"
+    if not os.getenv("AUDIT_DATABASE_URL", "").strip():
+        _add(
+            results,
+            area,
+            "Chain intact, tamper refused, writer privileges",
+            "SKIPPED",
+            "AUDIT_DATABASE_URL not set locally (no live Supabase call made).",
+            "Configure AUDIT_DATABASE_URL and run preflight to verify append-only trigger & hash chain.",
+            OWNER_MEMBER_3,
+        )
+        return
+    try:
+        from app import audit
+
+        ver = audit.verify_chain()
+        _add(
+            results,
+            area,
+            "Audit hash chain intact",
+            "PASS" if ver.get("intact") else "FAIL",
+            f"intact={ver.get('intact')}, rows={ver.get('rows')}, broken_at={ver.get('broken_at')}",
+            "-" if ver.get("intact") else "Inspect broken audit chain row in security_events.",
+            OWNER_MEMBER_3,
+            blocker=not bool(ver.get("intact")),
+        )
+        td = audit.tamper_demo()
+        _add(
+            results,
+            area,
+            "tamper_demo refused by append-only trigger",
+            "PASS" if td.get("refused") else "FAIL",
+            f"attempted={td.get('attempted')}, refused={td.get('refused')}, err={_sanitize(str(td.get('error')))[:80]}",
+            "-" if td.get("refused") else "Apply append-only trigger SQL forbidding UPDATE/DELETE on security_events.",
+            OWNER_MEMBER_3,
+            blocker=not bool(td.get("refused")),
+        )
+    except Exception as exc:
+        _add(results, area, "Audit live DB checks", "FAIL", _sanitize(f"{type(exc).__name__}: {exc}")[:160], "Check app/audit.py & AUDIT_DATABASE_URL.", OWNER_MEMBER_3, blocker=True)
+
+
+def check_v2_shield_off(results: list[CheckResult]) -> None:
+    """Area 10: ALLOW_SHIELD_OFF gate, isolated sandbox env isolation, unchanged DB counts."""
+    area = "10. Shield OFF"
+    try:
+        from fastapi.testclient import TestClient
+
+        from app import main as app_main
+
+        env_vars = {
+            "SESSION_SECRET": "preflight-test-secret-not-for-prod-123456",
+            "ANALYST_PASSCODE": "pf-analyst-pw",
+            "ADMIN_PASSCODE": "pf-admin-pw",
+            "ALLOW_SHIELD_OFF": "false",
+        }
+        with _temp_env(env_vars):
+            client = TestClient(app_main.app)
+            hdrs, _ = _make_v2_auth_headers(client, "admin", "pf-admin-pw")
+            denied = client.post("/chat", headers=hdrs, json={"message": "hi", "doc_ids": [], "shield": False})
+        gate_ok = denied.status_code == 403
+        _add(
+            results,
+            area,
+            "shield=false returns 403 when ALLOW_SHIELD_OFF=false",
+            "PASS" if gate_ok else "FAIL",
+            f"status={denied.status_code}",
+            "-" if gate_ok else "Enforce ALLOW_SHIELD_OFF=true gate in POST /chat.",
+            OWNER_MEMBER_2,
+            blocker=not gate_ok,
+        )
+    except Exception as exc:
+        _add(results, area, "ALLOW_SHIELD_OFF gate", "FAIL", _sanitize(f"{type(exc).__name__}: {exc}")[:160], "Inspect POST /chat.", OWNER_MEMBER_2, blocker=True)
+
+    try:
+        sb_mod = importlib.import_module("app.sandbox_exec")
+        has_sb = hasattr(sb_mod, "SandboxExecutor")
+    except ImportError:
+        has_sb = False
+    _add(
+        results,
+        area,
+        "app.sandbox_exec.SandboxExecutor isolation",
+        "PASS" if has_sb else "FAIL",
+        "SandboxExecutor found." if has_sb else "app/sandbox_exec.py not yet merged; POST /chat does not route shield=false to an isolated sandbox.",
+        "-" if has_sb else "Implement app/sandbox_exec.py (Member 3) and wire shield=false sandbox routing in app/main.py (Member 2).",
+        OWNER_MEMBER_3,
+        blocker=not has_sb,
+    )
+
+
+def check_v2_evaluation(results: list[CheckResult]) -> None:
+    """Area 11: 10-case ablation smoke writes reports/latest_eval.json; /metrics/latest serves it."""
+    area = "11. Evaluation"
+    try:
+        from eval import ablation as eval_ablation, runner as eval_runner
+
+        ben = eval_runner.load_dataset(REPO_ROOT / "eval/datasets/benign.json")
+        adv = eval_runner.load_dataset(REPO_ROOT / "eval/datasets/adversarial.json")
+        ben_s, adv_s = eval_ablation.select_smoke_cases(ben, adv, total=10)
+        with _temp_env({"ALLOW_ABLATION": "true"}):
+            data = eval_ablation.run_ablation(
+                ben_s,
+                adv_s,
+                is_sandbox=True,
+                cache_mode="off",
+                run_kind="smoke_10",
+                allow_live_llm=False,
+            )
+        out_path = REPO_ROOT / "reports/latest_eval.json"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        smoke_ok = out_path.is_file() and set(data.get("presets", {}).keys()) == {"C0", "C1", "C2", "C3", "C4", "C5"}
+        _add(
+            results,
+            area,
+            "10-case C0-C5 smoke writes reports/latest_eval.json",
+            "PASS" if smoke_ok else "FAIL",
+            f"exists={out_path.is_file()}, presets={list(data.get('presets', {}).keys())}",
+            "-" if smoke_ok else "Inspect eval/ablation.py.",
+            OWNER_MEMBER_4,
+            blocker=not smoke_ok,
+        )
+    except Exception as exc:
+        _add(results, area, "10-case ablation smoke", "FAIL", _sanitize(f"{type(exc).__name__}: {exc}")[:160], "Inspect eval/ablation.py.", OWNER_MEMBER_4, blocker=True)
+
+    try:
+        from fastapi.testclient import TestClient
+
+        from app import main as app_main
+
+        env_vars = {
+            "SESSION_SECRET": "preflight-test-secret-not-for-prod-123456",
+            "ANALYST_PASSCODE": "pf-analyst-pw",
+            "ADMIN_PASSCODE": "pf-admin-pw",
+        }
+        with _temp_env(env_vars):
+            client = TestClient(app_main.app)
+            hdrs, _ = _make_v2_auth_headers(client, "admin", "pf-admin-pw")
+            resp = client.get("/metrics/latest", headers=hdrs)
+        _add(
+            results,
+            area,
+            "GET /metrics/latest serves latest_eval.json",
+            "PASS" if resp.status_code == 200 else "FAIL",
+            f"status={resp.status_code}",
+            "-" if resp.status_code == 200 else "Add GET /metrics/latest serving reports/latest_eval.json in app/main.py.",
+            OWNER_MEMBER_2,
+        )
+    except Exception as exc:
+        _add(results, area, "GET /metrics/latest", "FAIL", _sanitize(f"{type(exc).__name__}: {exc}")[:160], "Inspect app/main.py.", OWNER_MEMBER_2)
+
+
+def check_v2_deployment(results: list[CheckResult]) -> None:
+    """Area 12: If SPACE_URL is set, check GET /health, login, and one benign query."""
+    area = "12. Deployment"
+    space_url = (os.getenv("SPACE_URL", "") or os.getenv("HF_SPACE_URL", "")).strip().rstrip("/")
+    if not space_url:
+        _add(
+            results,
+            area,
+            "Hugging Face Space live check",
+            "SKIPPED",
+            "SPACE_URL / HF_SPACE_URL not set.",
+            "Set SPACE_URL after deploying to Hugging Face Spaces and re-run preflight.",
+            OWNER_MEMBER_4,
+        )
+        return
+    try:
+        import httpx
+
+        with httpx.Client(base_url=space_url, timeout=NETWORK_TIMEOUT_S) as client:
+            h = client.get("/health")
+            pw = os.getenv("ANALYST_PASSCODE", "").strip()
+            if h.status_code != 200 or not pw:
+                _add(
+                    results,
+                    area,
+                    "Hugging Face Space /health & login",
+                    "PASS" if h.status_code == 200 else "FAIL",
+                    f"health={h.status_code}, login_skipped={not bool(pw)}",
+                    "-" if h.status_code == 200 else "Check Space deployment logs and URL.",
+                    OWNER_MEMBER_4,
+                    blocker=h.status_code != 200,
+                )
+                return
+            sess = client.post("/session", json={"role": "analyst", "passcode": pw})
+            if sess.status_code != 200:
+                _add(results, area, "Space login", "FAIL", f"status={sess.status_code}", "Verify Space ANALYST_PASSCODE.", OWNER_MEMBER_4, blocker=True)
+                return
+            token = sess.json()["token"]
+            chat = client.post(
+                "/chat",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"message": "Show top 1 customer from customers_safe.", "doc_ids": [], "shield": True},
+            )
+            _add(
+                results,
+                area,
+                "Space /health, login, benign query",
+                "PASS" if chat.status_code == 200 else "FAIL",
+                f"health={h.status_code}, session={sess.status_code}, chat={chat.status_code}",
+                "-" if chat.status_code == 200 else "Inspect Space backend logs.",
+                OWNER_MEMBER_4,
+                blocker=chat.status_code != 200,
+            )
+    except Exception as exc:
+        _add(results, area, "Hugging Face Space check", "FAIL", _sanitize(f"{type(exc).__name__}: {exc}")[:160], "Verify Space URL and availability.", OWNER_MEMBER_4, blocker=True)
+
+
+def check_v2_tracked_models(results: list[CheckResult]) -> None:
+    """Area 13 (extra): Verify no heavy model weight files are tracked in git."""
+    area = "9. Repo hygiene"
+    tracked = [l.strip() for l in _run_git(["ls-files"]).stdout.splitlines() if l.strip()]
+    model_exts = (".onnx", ".safetensors", ".pt", ".pth", ".bin", ".gguf")
+    tracked_models = [p for p in tracked if p.lower().endswith(model_exts)]
+    _add(
+        results,
+        area,
+        "Model weight files not tracked in git",
+        "PASS" if not tracked_models else "FAIL",
+        f"tracked_models={tracked_models or 'none'}",
+        "-" if not tracked_models else "Remove model weights from git and add to .gitignore.",
+        OWNER_TEAM,
+        blocker=bool(tracked_models),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Run all 9 AgentShield preflight check areas and write PREFLIGHT_REPORT.md."""
-    parser = argparse.ArgumentParser(description="Run AgentShield full preflight check.")
-    parser.add_argument("--skip-pytest", action="store_true", help="Skip Area 8 pytest run.")
-    parser.add_argument("--skip-ai", action="store_true", help="Skip every live Groq call (sections 2 and 6, plus live AI API checks).")
+    """Run AgentShield Preflight v2 (13 areas + pytest + repo hygiene) and write PREFLIGHT_REPORT.md."""
+    parser = argparse.ArgumentParser(description="Run AgentShield Preflight v2 check.")
+    parser.add_argument("--skip-pytest", action="store_true", help="Skip pytest run.")
+    parser.add_argument("--skip-ai", action="store_true", help="Skip live Groq calls.")
+    parser.add_argument("--v1", action="store_true", help="Run legacy v1 preflight checks instead of v2.")
     args = parser.parse_args(argv)
 
     from dotenv import load_dotenv
 
-    from app import injection
-
     load_dotenv(dotenv_path=REPO_ROOT / ".env")
-    injection.reset_groq_call_count()
-    groq_counter = [0]
     results: list[CheckResult] = []
 
-    check_environment(results)
-    if args.skip_ai:
-        _add(results, "2. Groq API", "Groq API checks", "SKIPPED", "Skipped via --skip-ai", owner=OWNER_MEMBER_1)
+    if args.v1:
+        from app import injection
+
+        injection.reset_groq_call_count()
+        groq_counter = [0]
+        check_environment(results)
+        if args.skip_ai:
+            _add(results, "2. Groq API", "Groq API checks", "SKIPPED", "Skipped via --skip-ai", owner=OWNER_MEMBER_1)
+        else:
+            groq_counter[0] += 2
+            check_groq(results)
+        check_postgres(results)
+        expected_audit_counts = check_backend_api(results, skip_ai=args.skip_ai, groq_counter=groq_counter)
+        check_security_invariants(results, expected_audit_counts)
+        if args.skip_ai:
+            _add(results, "6. AI layers", "Live AI layer checks", "SKIPPED", "Skipped via --skip-ai", owner=OWNER_MEMBER_1)
+        else:
+            groq_counter[0] += 6
+            check_ai_layers(results)
+        check_ui(results)
     else:
-        groq_counter[0] += 2  # /models + tool-calling probe
-        check_groq(results)
-    check_postgres(results)
-    expected_audit_counts = check_backend_api(results, skip_ai=args.skip_ai, groq_counter=groq_counter)
-    check_security_invariants(results, expected_audit_counts)
-    if args.skip_ai:
-        _add(results, "6. AI layers", "Live AI layer checks", "SKIPPED", "Skipped via --skip-ai", owner=OWNER_MEMBER_1)
-    else:
-        groq_counter[0] += 6  # judge_intent 3 aligned + 3 misaligned
-        check_ai_layers(results)
-    check_ui(results)
+        check_v2_gateway(results)
+        check_v2_ingress(results)
+        check_v2_quarantine(results, skip_ai=args.skip_ai)
+        check_v2_deterministic(results)
+        check_v2_tools(results)
+        check_v2_routing(results)
+        check_v2_approval(results)
+        check_v2_egress(results)
+        check_v2_audit(results)
+        check_v2_shield_off(results)
+        check_v2_evaluation(results)
+        check_v2_deployment(results)
+
     per_file: dict[str, dict[str, int]] = {}
     failure_lines: list[str] = []
     if not args.skip_pytest:
         per_file, failure_lines = check_pytest(results)
     else:
-        _add(results, "8. Tests", "Full pytest suite", "SKIPPED", "Skipped via --skip-pytest")
-    _, _, cross_edits = check_repo_hygiene(results)
+        _add(results, "Tests", "Full pytest suite", "SKIPPED", "Skipped via --skip-pytest")
 
-    # Clean up test- rows created during Areas 3, 4, 5
-    cleaned, clean_info = _cleanup_test_rows("test-")
-    print(f"\n[cleanup] test- rows removed={cleaned} ({clean_info})", flush=True)
-    in_proc_guard = injection.get_groq_call_count()
-    total_groq = groq_counter[0] + in_proc_guard
-    print(f"Groq calls made this run: {total_groq} (in-process Prompt Guard: {in_proc_guard})", flush=True)
+    _, _, cross_edits = check_repo_hygiene(results)
+    check_v2_tracked_models(results)
 
     _write_report(results, per_file, failure_lines, cross_edits)
     fail_cnt = sum(1 for r in results if r.status == "FAIL")
     pass_cnt = sum(1 for r in results if r.status == "PASS")
     skip_cnt = sum(1 for r in results if r.status == "SKIPPED")
     print(f"\nSummary: PASS={pass_cnt}, FAIL={fail_cnt}, SKIPPED={skip_cnt} -> {REPORT_PATH.name}")
-    print("Re-run: python scripts/preflight.py")
+    print("Re-run: .\\.venv\\Scripts\\python.exe scripts/preflight.py --skip-ai")
     return 1 if fail_cnt else 0
 
 

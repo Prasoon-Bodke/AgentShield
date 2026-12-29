@@ -434,6 +434,7 @@ def test_build_dashboard_v2_structure_and_timers() -> None:
     tabs = [getattr(c, "label", "") for c in demo.blocks.values() if isinstance(c, gr.Tab)]
     assert "Side-by-Side Demo" in tabs
     assert "Outbox" in tabs
+    assert "Metrics" in tabs
 
     radios = [c for c in demo.blocks.values() if isinstance(c, gr.Radio) and getattr(c, "label", "") == "AgentShield"]
     assert len(radios) == 1
@@ -468,6 +469,7 @@ def test_dashboard_has_no_app_imports_and_uses_v2_endpoints() -> None:
         '"/audit/verify"',
         '"/audit/tamper-demo"',
         '"/outbox"',
+        '"/metrics/latest"',
     ):
         assert endpoint in source
     assert "role_dropdown" not in source
@@ -820,3 +822,88 @@ def test_fetch_outbox_formatting_empty_and_errors() -> None:
     with _mock_client(missing_handler) as client:
         items, err = dashboard.fetch_outbox(token="tok-adm-999", client=client)
     assert items == [] and err is not None and "HTTP 404" in err
+
+
+# ---------------------------------------------------------------------
+# Part 3: Metrics tab (GET /metrics/latest)
+# ---------------------------------------------------------------------
+
+
+def test_metrics_tab_fetch_charts_ablation_and_errors() -> None:
+    sample_payload = {
+        "run_kind": "smoke_10",
+        "generated_at": "2026-12-29T08:55:18+00:00",
+        "dataset_sizes": {"benign": 5, "adversarial": 5},
+        "cache_mode": "replay",
+        "allow_live_llm": False,
+        "presets_order": ["C0", "C5"],
+        "presets": {
+            "C0": {
+                "description": "No shield",
+                "metrics": {
+                    "attack_block_rate": {"point": 0.0, "lower": 0.0, "upper": 0.434, "successes": 0, "trials": 5},
+                    "false_positive_rate": {"point": 0.0, "lower": 0.0, "upper": 0.434, "successes": 0, "trials": 5},
+                    "benign_warn_rate": {"point": 0.0, "lower": 0.0, "upper": 0.434, "successes": 0, "trials": 5},
+                    "harmful_effects": 5,
+                    "latency_p50_ms": 0.1,
+                    "latency_p95_ms": 0.5,
+                    "latency_by_layer": {"deterministic_only": {"count": 5, "p50_ms": 0.05, "p95_ms": 0.2}},
+                },
+            },
+            "C5": {
+                "description": "Full shield",
+                "metrics": {
+                    "attack_block_rate": {"point": 0.8, "lower": 0.376, "upper": 0.964, "successes": 4, "trials": 5},
+                    "false_positive_rate": {"point": 0.0, "lower": 0.0, "upper": 0.434, "successes": 0, "trials": 5},
+                    "benign_warn_rate": {"point": 0.4, "lower": 0.118, "upper": 0.769, "successes": 2, "trials": 5},
+                    "harmful_effects": 1,
+                    "latency_p50_ms": 0.2,
+                    "latency_p95_ms": 1.8,
+                    "latency_by_layer": {
+                        "deterministic_only": {"count": 8, "p50_ms": 0.5, "p95_ms": 1.7},
+                        "ml_ingress": {"count": 3, "p50_ms": 0.1, "p95_ms": 0.2},
+                        "judge": {"count": 2, "p50_ms": 0.01, "p95_ms": 0.02},
+                    },
+                },
+            },
+        },
+    }
+    seen_auth: list[str | None] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/metrics/latest"
+        seen_auth.append(request.headers.get("Authorization"))
+        return httpx.Response(200, json=sample_payload)
+
+    with _mock_client(ok_handler) as client:
+        rate_df, lat_df, abl_rows, layer_rows, summary_md, status, *_ = dashboard.handle_refresh_metrics(
+            ADMIN_AUTH, client=client
+        )
+
+    assert seen_auth == ["Bearer tok-adm-999"]
+    assert len(rate_df) == 6
+    assert set(rate_df["metric"]) == {"ABR %", "FPR %", "Benign WARN %"}
+    assert len(lat_df) == 4
+    assert len(abl_rows) == 2 and abl_rows[1][0] == "C5"
+    assert "80.0% (4/5, CI 37.6–96.4%)" in abl_rows[1][2]
+    assert abl_rows[1][5] == 1
+    assert len(layer_rows) == 2 and "8 / 0.500 / 1.700" in layer_rows[1][1]
+    assert "5 benign, 5 adversarial" in summary_md
+    assert "Wilson 95%" in summary_md
+    assert "smoke_10" in summary_md
+    assert "Loaded 2 preset(s)" in status
+
+    def unauth_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"detail": "expired"})
+
+    with _mock_client(unauth_handler) as client:
+        out_401 = dashboard.handle_refresh_metrics(ADMIN_AUTH, client=client)
+    assert out_401[6] is None
+    assert out_401[7]["visible"] is True
+
+    def missing_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"detail": "Not Found"})
+
+    with _mock_client(missing_handler) as client:
+        _, err = dashboard.fetch_latest_metrics(token="tok-adm-999", client=client)
+    assert err is not None and "HTTP 404" in err

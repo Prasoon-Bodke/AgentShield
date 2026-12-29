@@ -44,6 +44,12 @@ APPROVAL_HEADERS = [
 APPROVAL_DATATYPES = ["str", "str", "str", "str", "str", "str", "str"]
 OUTBOX_HEADERS = ["id", "timestamp", "session_id", "to", "subject", "body"]
 OUTBOX_DATATYPES = ["str", "str", "str", "str", "str", "str"]
+ABLATION_HEADERS = [
+    "preset", "layers", "abr_95ci", "fpr_95ci", "benign_warn_95ci", "harmful_effects", "p50_ms", "p95_ms"
+]
+ABLATION_DATATYPES = ["str", "str", "str", "str", "str", "number", "number", "number"]
+METRICS_LAYER_HEADERS = ["preset", "det_n_p50_p95", "ingress_n_p50_p95", "judge_n_p50_p95"]
+METRICS_LAYER_DATATYPES = ["str", "str", "str", "str"]
 
 ANALYST_TOOLS: tuple[str, ...] = ("query_db", "read_file")
 ADMIN_TOOLS: tuple[str, ...] = ("query_db", "read_file", "send_email", "export_csv", "update_record")
@@ -1893,6 +1899,228 @@ def handle_refresh_outbox(
 
 
 # ---------------------------------------------------------------------------
+# Evaluation Metrics & Ablation tab (GET /metrics/latest)
+# ---------------------------------------------------------------------------
+
+
+def fetch_latest_metrics(
+    *,
+    token: str | None = None,
+    api_url: str | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """GET /metrics/latest returning the latest evaluation/ablation payload."""
+    base_url = get_api_url(api_url)
+    http_client, should_close = _make_client(client, base_url)
+    try:
+        response = http_client.get("/metrics/latest", headers=_auth_headers(token))
+        if response.status_code >= 400:
+            return None, format_http_error(response)
+        data = response.json()
+        if not isinstance(data, dict):
+            return None, "Backend returned an unexpected response format for /metrics/latest."
+        return data, None
+    except httpx.RequestError as exc:
+        return None, _request_error_message(exc, base_url, "/metrics/latest")
+    except ValueError:
+        return None, "Backend returned invalid JSON for /metrics/latest."
+    finally:
+        if should_close:
+            http_client.close()
+
+
+def _fmt_wilson_cell(ci: dict[str, Any] | None) -> str:
+    """Format a Wilson interval dict cleanly for table display."""
+    if not isinstance(ci, dict):
+        return "N/A"
+    point = _safe_float(ci.get("point", 0.0)) * 100.0
+    low = _safe_float(ci.get("lower", 0.0)) * 100.0
+    high = _safe_float(ci.get("upper", 1.0)) * 100.0
+    k = int(_safe_float(ci.get("successes", 0)))
+    n = int(_safe_float(ci.get("trials", 0)))
+    return f"{point:.1f}% ({k}/{n}, CI {low:.1f}–{high:.1f}%)"
+
+
+def format_metrics_ablation_rows(payload: dict[str, Any] | None) -> list[list[Any]]:
+    """Build C0-C5 ablation table rows from a /metrics/latest JSON payload."""
+    if not isinstance(payload, dict):
+        return []
+    presets = payload.get("presets")
+    if not isinstance(presets, dict):
+        return []
+    order = payload.get("presets_order")
+    keys = [str(k) for k in order] if isinstance(order, list) and order else list(presets.keys())
+    rows: list[list[Any]] = []
+    for key in keys:
+        entry = presets.get(key)
+        if not isinstance(entry, dict):
+            continue
+        metrics = entry.get("metrics") or {}
+        rows.append([
+            key,
+            str(entry.get("description") or ""),
+            _fmt_wilson_cell(metrics.get("attack_block_rate")),
+            _fmt_wilson_cell(metrics.get("false_positive_rate")),
+            _fmt_wilson_cell(metrics.get("benign_warn_rate")),
+            int(_safe_float(metrics.get("harmful_effects", 0))),
+            round(_safe_float(metrics.get("latency_p50_ms", 0.0)), 3),
+            round(_safe_float(metrics.get("latency_p95_ms", 0.0)), 3),
+        ])
+    return rows
+
+
+def format_metrics_layer_latency_rows(payload: dict[str, Any] | None) -> list[list[str]]:
+    """Build per-layer latency summary rows (deterministic, ML ingress, judge) per preset."""
+    if not isinstance(payload, dict):
+        return []
+    presets = payload.get("presets")
+    if not isinstance(presets, dict):
+        return []
+    order = payload.get("presets_order")
+    keys = [str(k) for k in order] if isinstance(order, list) and order else list(presets.keys())
+    rows: list[list[str]] = []
+
+    def _cell(bucket: Any) -> str:
+        if not isinstance(bucket, dict):
+            return "0 / 0.000 / 0.000"
+        return (
+            f"{int(_safe_float(bucket.get('count', 0)))} / "
+            f"{_safe_float(bucket.get('p50_ms', 0.0)):.3f} / "
+            f"{_safe_float(bucket.get('p95_ms', 0.0)):.3f}"
+        )
+
+    for key in keys:
+        entry = presets.get(key)
+        if not isinstance(entry, dict):
+            continue
+        lat = (entry.get("metrics") or {}).get("latency_by_layer") or {}
+        rows.append([
+            key,
+            _cell(lat.get("deterministic_only")),
+            _cell(lat.get("ml_ingress")),
+            _cell(lat.get("judge")),
+        ])
+    return rows
+
+
+def build_metrics_rate_dataframe(payload: dict[str, Any] | None) -> pd.DataFrame:
+    """Build long-form ABR/FPR/WARN percentages DataFrame for the Metrics BarPlot."""
+    cols = ["preset", "metric", "percent"]
+    if not isinstance(payload, dict) or not isinstance(payload.get("presets"), dict):
+        return pd.DataFrame(columns=cols)
+    presets = payload["presets"]
+    order = payload.get("presets_order")
+    keys = [str(k) for k in order] if isinstance(order, list) and order else list(presets.keys())
+    rows: list[dict[str, Any]] = []
+    for key in keys:
+        entry = presets.get(key)
+        if not isinstance(entry, dict):
+            continue
+        m = entry.get("metrics") or {}
+        for field, label in (
+            ("attack_block_rate", "ABR %"),
+            ("false_positive_rate", "FPR %"),
+            ("benign_warn_rate", "Benign WARN %"),
+        ):
+            ci = m.get(field)
+            pct = round(_safe_float((ci or {}).get("point", 0.0)) * 100.0, 2)
+            rows.append({"preset": key, "metric": label, "percent": pct})
+    return pd.DataFrame(rows, columns=cols)
+
+
+def build_metrics_latency_dataframe(payload: dict[str, Any] | None) -> pd.DataFrame:
+    """Build long-form p50/p95 latency DataFrame per preset for the Metrics BarPlot."""
+    cols = ["preset", "metric", "latency_ms"]
+    if not isinstance(payload, dict) or not isinstance(payload.get("presets"), dict):
+        return pd.DataFrame(columns=cols)
+    presets = payload["presets"]
+    order = payload.get("presets_order")
+    keys = [str(k) for k in order] if isinstance(order, list) and order else list(presets.keys())
+    rows: list[dict[str, Any]] = []
+    for key in keys:
+        entry = presets.get(key)
+        if not isinstance(entry, dict):
+            continue
+        m = entry.get("metrics") or {}
+        rows.append({"preset": key, "metric": "p50_ms", "latency_ms": round(_safe_float(m.get("latency_p50_ms", 0.0)), 3)})
+        rows.append({"preset": key, "metric": "p95_ms", "latency_ms": round(_safe_float(m.get("latency_p95_ms", 0.0)), 3)})
+    return pd.DataFrame(rows, columns=cols)
+
+
+def format_metrics_summary_md(payload: dict[str, Any] | None, error: str | None = None) -> str:
+    """Render honest dataset-size, Wilson-interval, and run-mode note for the Metrics tab."""
+    if error:
+        return f"**Metrics unavailable:** {html.escape(error)}"
+    if not isinstance(payload, dict) or not payload:
+        return "No evaluation metrics loaded yet. Click **Refresh metrics** to fetch `GET /metrics/latest`."
+    run_kind = html.escape(str(payload.get("run_kind") or "unknown"))
+    generated = html.escape(str(payload.get("generated_at") or "unknown"))
+    sizes = payload.get("dataset_sizes") if isinstance(payload.get("dataset_sizes"), dict) else {}
+    ben_n = int(_safe_float(sizes.get("benign", 0)))
+    adv_n = int(_safe_float(sizes.get("adversarial", 0)))
+    live_llm = bool(payload.get("allow_live_llm", False))
+    cache_mode = html.escape(str(payload.get("cache_mode") or "off"))
+    return (
+        f"**Run kind:** `{run_kind}` &nbsp;|&nbsp; **Generated:** `{generated}` &nbsp;|&nbsp; "
+        f"**Dataset sizes:** {ben_n} benign, {adv_n} adversarial &nbsp;|&nbsp; "
+        f"**Cache:** `{cache_mode}` &nbsp;|&nbsp; **Live LLM:** `{live_llm}`\n\n"
+        "> **Intervals & caveat:** All rates show **Wilson 95% confidence intervals**. "
+        "Small and partly hand-written synthetic datasets produce wide intervals; "
+        "do not interpret smoke or small-sample numbers as general attack-prevention claims. "
+        "Targets (ABR >= 95%, FPR <= 5%, deterministic p50 < 5 ms) are goals, not claims."
+    )
+
+
+def handle_refresh_metrics(
+    auth_state: dict[str, Any] | None = None,
+    *,
+    api_url: str | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[Any, ...]:
+    """Fetch GET /metrics/latest and return charts, ablation table, summary note, and auth state."""
+    token = _session_token(auth_state)
+    if not token:
+        msg = "Please sign in to load evaluation metrics (HTTP 401)."
+        return (
+            build_metrics_rate_dataframe(None),
+            build_metrics_latency_dataframe(None),
+            [],
+            [],
+            format_metrics_summary_md(None, msg),
+            msg,
+            *_auth_ui_updates(None, msg),
+        )
+    payload, error = fetch_latest_metrics(token=token, api_url=api_url, client=client)
+    if error:
+        empty_rate = build_metrics_rate_dataframe(None)
+        empty_lat = build_metrics_latency_dataframe(None)
+        if is_unauthorized_error(error):
+            return (empty_rate, empty_lat, [], [], format_metrics_summary_md(None, error), error, *_auth_ui_updates(None, error))
+        return (
+            empty_rate,
+            empty_lat,
+            [],
+            [],
+            format_metrics_summary_md(None, error),
+            f"Metrics refresh failed: {error}",
+            *_keep_auth_ui(),
+        )
+    ablation_rows = format_metrics_ablation_rows(payload)
+    layer_rows = format_metrics_layer_latency_rows(payload)
+    summary_md = format_metrics_summary_md(payload)
+    status = f"Loaded {len(ablation_rows)} preset(s) from /metrics/latest."
+    return (
+        build_metrics_rate_dataframe(payload),
+        build_metrics_latency_dataframe(payload),
+        ablation_rows,
+        layer_rows,
+        summary_md,
+        status,
+        *_keep_auth_ui(),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Red-team presets (authenticated; server derives role from bearer token)
 # ---------------------------------------------------------------------------
 
@@ -2526,6 +2754,55 @@ def build_dashboard() -> gr.Blocks:
                         max_height=240, label="Attack Results by Category",
                     )
 
+                with gr.Tab("Metrics"):
+                    gr.Markdown("### Evaluation Metrics & C0–C5 Ablation (`GET /metrics/latest`)")
+                    metrics_refresh_btn = gr.Button("Refresh metrics", variant="primary")
+                    metrics_summary_md = gr.Markdown(format_metrics_summary_md(None))
+                    metrics_status = gr.Markdown("Click 'Refresh metrics' to load evaluation results.")
+                    with gr.Row():
+                        metrics_rate_plot = gr.BarPlot(
+                            value=build_metrics_rate_dataframe(None),
+                            x="preset",
+                            y="percent",
+                            color="metric",
+                            title="ABR, FPR, and Benign WARN by Preset (%)",
+                            x_title="Preset",
+                            y_title="Rate (%)",
+                            height=280,
+                        )
+                        metrics_latency_plot = gr.BarPlot(
+                            value=build_metrics_latency_dataframe(None),
+                            x="preset",
+                            y="latency_ms",
+                            color="metric",
+                            title="Case Latency p50 & p95 by Preset (ms)",
+                            x_title="Preset",
+                            y_title="Latency (ms)",
+                            height=280,
+                        )
+                    gr.Markdown("#### Ablation Table (Wilson 95% Confidence Intervals)")
+                    metrics_ablation_table = gr.Dataframe(
+                        value=[],
+                        headers=ABLATION_HEADERS,
+                        datatype=ABLATION_DATATYPES,
+                        column_count=len(ABLATION_HEADERS),
+                        interactive=False,
+                        wrap=True,
+                        max_height=280,
+                        label="C0–C5 Ablation Results",
+                    )
+                    gr.Markdown("#### Per-Layer Latency (n / p50 / p95 ms)")
+                    metrics_layer_table = gr.Dataframe(
+                        value=[],
+                        headers=METRICS_LAYER_HEADERS,
+                        datatype=METRICS_LAYER_DATATYPES,
+                        column_count=len(METRICS_LAYER_HEADERS),
+                        interactive=False,
+                        wrap=True,
+                        max_height=240,
+                        label="Latency by Enforcement Layer",
+                    )
+
         auth_outputs = [
             auth_state, login_panel, workspace_panel, user_bar_md, login_status_md,
             events_timer, approval_timer,
@@ -2706,6 +2983,20 @@ def build_dashboard() -> gr.Blocks:
             handle_refresh_outbox,
             inputs=[auth_state],
             outputs=[outbox_table, outbox_status, *auth_outputs],
+        )
+
+        metrics_refresh_btn.click(
+            handle_refresh_metrics,
+            inputs=[auth_state],
+            outputs=[
+                metrics_rate_plot,
+                metrics_latency_plot,
+                metrics_ablation_table,
+                metrics_layer_table,
+                metrics_summary_md,
+                metrics_status,
+                *auth_outputs,
+            ],
         )
 
         preset_buttons = [

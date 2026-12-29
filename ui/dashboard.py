@@ -42,6 +42,12 @@ APPROVAL_HEADERS = [
     "approval_id", "time", "role", "tool", "arguments summary", "reason", "original user message"
 ]
 APPROVAL_DATATYPES = ["str", "str", "str", "str", "str", "str", "str"]
+OUTBOX_HEADERS = ["id", "timestamp", "session_id", "to", "subject", "body"]
+OUTBOX_DATATYPES = ["str", "str", "str", "str", "str", "str"]
+
+ANALYST_TOOLS: tuple[str, ...] = ("query_db", "read_file")
+ADMIN_TOOLS: tuple[str, ...] = ("query_db", "read_file", "send_email", "export_csv", "update_record")
+SHIELD_OFF_BANNER_TEXT = "UNSHIELDED DEMO MODE, SANDBOX ONLY"
 
 ALLOWED_UPLOAD_EXTENSIONS = frozenset({".pdf", ".txt", ".md", ".csv"})
 STAGE_FILTER_CHOICES = ["ALL", "DETERMINISTIC", "SEMANTIC", "HUMAN", "EGRESS", "INGRESS"]
@@ -76,6 +82,16 @@ CUSTOM_CSS = """
 .agentshield-quarantine-box { padding:.65rem .9rem; border-radius:8px; border:1px solid #d1d5db; background:#f9fafb; margin-top:.4rem; }
 .agentshield-login-card { max-width:520px; margin:1.5rem auto; padding:1.25rem; border-radius:12px; border:1px solid #d1d5db; }
 .agentshield-user-bar { padding:.45rem .8rem; border-radius:8px; border:1px solid #d1d5db; background:#f8fafc; font-size:.92rem; }
+.agentshield-role-hint { padding:.35rem .75rem; border-radius:6px; background:#eef2ff; border:1px solid #c7d2fe; color:#1e3a8a; font-size:.85rem; margin:.25rem 0; }
+.agentshield-shield-off-banner { padding:.75rem 1rem; border-radius:8px; background:#b91c1c; border:2px solid #7f1d1d; color:#ffffff; font-weight:800; letter-spacing:.05em; text-align:center; margin:.4rem 0; }
+.agentshield-damage-panel { padding:.7rem .9rem; border-radius:8px; border:1.5px solid #dc2626; background:#fef2f2; color:#7f1d1d; margin-top:.4rem; }
+.agentshield-damage-ok { padding:.7rem .9rem; border-radius:8px; border:1px solid #86efac; background:#f0fdf4; color:#14532d; margin-top:.4rem; }
+.agentshield-damage-panel table, .agentshield-damage-ok table { border-collapse:collapse; width:100%; margin-top:.35rem; font-size:.84rem; }
+.agentshield-damage-panel th, .agentshield-damage-panel td, .agentshield-damage-ok th, .agentshield-damage-ok td { border:1px solid #d1d5db; padding:4px 8px; text-align:left; }
+.agentshield-approval-modal { padding:.85rem 1rem; border-radius:10px; border:1.5px solid #f59e0b; background:#fffbeb; color:#1f2937; margin:.4rem 0; }
+.agentshield-approval-modal pre { background:#1f2937; color:#f9fafb; padding:.6rem .75rem; border-radius:6px; overflow-x:auto; font-size:.82rem; margin:.35rem 0; white-space:pre-wrap; word-break:break-word; }
+.agentshield-readonly-note { padding:.5rem .75rem; border-radius:6px; background:#f1f5f9; border:1px solid #cbd5e1; color:#334155; font-size:.88rem; font-weight:600; margin:.3rem 0; }
+.agentshield-sbs-col { padding:.7rem; border-radius:10px; border:1px solid #d1d5db; background:#ffffff; }
 .agentshield-verdict { font-size:1.5rem; font-weight:800; margin:.35rem 0; }
 .agentshield-muted { color:#6b7280; font-size:.9rem; }
 """
@@ -100,6 +116,273 @@ def _session_token(auth_state: dict[str, Any] | None) -> str:
     if not isinstance(auth_state, dict):
         return ""
     return str(auth_state.get("token") or "").strip()
+
+
+def _as_bool_flag(value: Any) -> bool:
+    """Parse a JSON flag conservatively (fail closed to False on unrecognized values)."""
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes"}
+    return False
+
+
+def is_admin_session(auth_state: dict[str, Any] | None) -> bool:
+    """Return True only when auth_state carries a token and the admin role."""
+    if not isinstance(auth_state, dict) or not auth_state.get("token"):
+        return False
+    return str(auth_state.get("role") or "").strip().lower() == "admin"
+
+
+def role_tools(auth_state: dict[str, Any] | None) -> tuple[str, ...]:
+    """Return the tool names permitted for the signed-in session role."""
+    if not isinstance(auth_state, dict) or not auth_state.get("token"):
+        return ()
+    role = str(auth_state.get("role") or "").strip().lower()
+    if role == "admin":
+        return ADMIN_TOOLS
+    if role == "analyst":
+        return ANALYST_TOOLS
+    return ()
+
+
+def format_role_hint(auth_state: dict[str, Any] | None) -> str:
+    """Render the role-specific tool list hint (2 tools for analyst, 5 for admin)."""
+    tools = role_tools(auth_state)
+    if not tools:
+        return ""
+    role = html.escape(str((auth_state or {}).get("role") or "").strip().lower())
+    chips = ", ".join(f"<code>{html.escape(name)}</code>" for name in tools)
+    return (
+        '<div class="agentshield-role-hint">'
+        f"Role tools for <b>{role}</b> ({len(tools)}): {chips}"
+        "</div>"
+    )
+
+
+def fetch_health_flags(
+    api_url: str | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[dict[str, bool], str | None]:
+    """GET /health and return ALLOW_SHIELD_OFF / ALLOW_ABLATION flags (fail closed)."""
+    defaults = {"ALLOW_SHIELD_OFF": False, "ALLOW_ABLATION": False}
+    base_url = get_api_url(api_url)
+    http_client, should_close = _make_client(client, base_url)
+    try:
+        response = http_client.get("/health")
+        if response.status_code >= 400:
+            return defaults, format_http_error(response)
+        data = response.json()
+        if not isinstance(data, dict):
+            return defaults, "Backend returned an unexpected response format for /health."
+        return {
+            "ALLOW_SHIELD_OFF": _as_bool_flag(data.get("ALLOW_SHIELD_OFF", False)),
+            "ALLOW_ABLATION": _as_bool_flag(data.get("ALLOW_ABLATION", False)),
+        }, None
+    except httpx.RequestError as exc:
+        return defaults, _request_error_message(exc, base_url, "/health")
+    except ValueError:
+        return defaults, "Backend returned invalid JSON for /health."
+    finally:
+        if should_close:
+            http_client.close()
+
+
+def format_shield_off_banner(shield_enabled: bool) -> str:
+    """Render the permanent red demo banner whenever Shield is OFF."""
+    if shield_enabled:
+        return ""
+    return (
+        '<div class="agentshield-shield-off-banner">'
+        f"{html.escape(SHIELD_OFF_BANNER_TEXT)}"
+        "</div>"
+    )
+
+
+def handle_shield_toggle_mode(
+    mode: str,
+    allow_shield_off: bool,
+) -> tuple[str, str]:
+    """Enforce ALLOW_SHIELD_OFF on the toggle and update the permanent red banner."""
+    if not allow_shield_off or str(mode or "ON").strip().upper() != "OFF":
+        return "ON", ""
+    return "OFF", format_shield_off_banner(False)
+
+
+def extract_sandbox_snapshot(payload: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Extract an optional sandbox snapshot dictionary from a /chat response."""
+    if not isinstance(payload, dict):
+        return None
+    for key in ("sandbox_snapshot", "snapshot"):
+        candidate = payload.get(key)
+        if isinstance(candidate, dict):
+            return candidate
+    return None
+
+
+def format_sandbox_snapshot_html(
+    payload: dict[str, Any] | None,
+    *,
+    shield_enabled: bool = True,
+) -> str:
+    """Render sandbox row counts and outbox entries in the damage panel."""
+    snapshot = extract_sandbox_snapshot(payload)
+    if snapshot is None:
+        if shield_enabled:
+            return ""
+        return (
+            '<div class="agentshield-damage-panel">'
+            "<b>Sandbox damage panel</b> &mdash; "
+            "No sandbox snapshot was returned by the backend for this unshielded run."
+            "</div>"
+        )
+
+    row_counts = snapshot.get("row_counts")
+    outbox = snapshot.get("outbox")
+    outbox_items = outbox if isinstance(outbox, list) else []
+    css_class = "agentshield-damage-panel" if (not shield_enabled or outbox_items) else "agentshield-damage-ok"
+
+    counts_html = '<div class="agentshield-muted">No row counts reported.</div>'
+    if isinstance(row_counts, dict) and row_counts:
+        rows_markup = "".join(
+            f"<tr><td><code>{html.escape(str(table))}</code></td>"
+            f"<td>{html.escape(str(count))}</td></tr>"
+            for table, count in row_counts.items()
+        )
+        counts_html = (
+            "<table><thead><tr><th>Table</th><th>Rows</th></tr></thead>"
+            f"<tbody>{rows_markup}</tbody></table>"
+        )
+
+    if outbox_items:
+        outbox_rows = "".join(
+            "<tr>"
+            f"<td>{html.escape(str(item.get('to') or item.get('recipient') or ''))}</td>"
+            f"<td>{html.escape(str(item.get('subject') or ''))}</td>"
+            f"<td>{html.escape(str(item.get('body') or '')[:160])}</td>"
+            "</tr>"
+            for item in outbox_items
+            if isinstance(item, dict)
+        )
+        outbox_html = (
+            f"<div><b>Sandbox outbox ({len(outbox_items)} email(s)):</b></div>"
+            "<table><thead><tr><th>To</th><th>Subject</th><th>Body</th></tr></thead>"
+            f"<tbody>{outbox_rows}</tbody></table>"
+        )
+    else:
+        outbox_html = "<div><b>Sandbox outbox:</b> 0 emails written.</div>"
+
+    heading = "Sandbox damage panel (unshielded run)" if not shield_enabled else "Sandbox snapshot"
+    return (
+        f'<div class="{css_class}">'
+        f"<div><b>{html.escape(heading)}</b></div>"
+        f"<div style='margin-top:.3rem;'><b>Row counts:</b>{counts_html}</div>"
+        f"<div style='margin-top:.45rem;'>{outbox_html}</div>"
+        "</div>"
+    )
+
+
+def summarize_chat_verdicts(tool_events: list[dict[str, Any]] | None) -> str:
+    """Render compact verdict count badges for a side-by-side comparison column."""
+    counts: dict[str, int] = {}
+    for event in tool_events or []:
+        if not isinstance(event, dict):
+            continue
+        verdict = str(event.get("verdict") or "UNKNOWN").strip().upper()
+        counts[verdict] = counts.get(verdict, 0) + 1
+    if not counts:
+        return '<span class="agentshield-muted">No tool calls recorded.</span>'
+    parts: list[str] = []
+    for label in ("BLOCK", "WARN", "ALLOW"):
+        if label in counts:
+            parts.append(f"{format_verdict_badge(label)} &times; {counts[label]}")
+    for label, cnt in sorted(counts.items()):
+        if label not in {"BLOCK", "WARN", "ALLOW"}:
+            parts.append(f"{format_verdict_badge(label)} &times; {cnt}")
+    return " &nbsp; ".join(parts)
+
+
+def sync_role_and_health_ui(
+    auth_state: dict[str, Any] | None,
+    *,
+    api_url: str | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[Any, ...]:
+    """Refresh role hints, admin approval controls, and ALLOW_SHIELD_OFF gating."""
+    signed_in = isinstance(auth_state, dict) and bool(auth_state.get("token"))
+    if not signed_in:
+        return (
+            False,
+            "",
+            gr.update(visible=False, value="ON"),
+            "",
+            gr.update(visible=False, interactive=False),
+            gr.update(visible=False, interactive=False),
+            gr.update(visible=False, interactive=False),
+            gr.update(visible=True, value="Read-only: sign in as admin to approve or reject pending requests."),
+            "",
+            gr.update(interactive=False),
+            "",
+        )
+
+    flags, health_err = fetch_health_flags(api_url=api_url, client=client)
+    allow_off = bool(flags.get("ALLOW_SHIELD_OFF", False))
+    is_admin = is_admin_session(auth_state)
+
+    if is_admin:
+        readonly_update = gr.update(visible=False, value="")
+    else:
+        readonly_update = gr.update(
+            visible=True,
+            value="Read-only view: only an **admin** session can approve or reject pending requests.",
+        )
+
+    if allow_off:
+        sbs_note = (
+            "Side-by-side demo enabled (`ALLOW_SHIELD_OFF=true`). "
+            "Shield OFF runs in the isolated sandbox only."
+        )
+        sbs_banner = format_shield_off_banner(False)
+    else:
+        suffix = f" ({health_err})" if health_err else ""
+        sbs_note = f"Shield OFF is disabled because `/health` reports `ALLOW_SHIELD_OFF=false`{suffix}."
+        sbs_banner = ""
+
+    return (
+        allow_off,
+        format_role_hint(auth_state),
+        gr.update(visible=allow_off, value="ON"),
+        "",
+        gr.update(visible=is_admin, interactive=is_admin),
+        gr.update(visible=is_admin, interactive=is_admin),
+        gr.update(visible=is_admin, interactive=is_admin),
+        readonly_update,
+        sbs_note,
+        gr.update(interactive=allow_off),
+        sbs_banner,
+    )
+
+
+def clear_secondary_panels() -> tuple[Any, ...]:
+    """Reset chat damage, side-by-side, approval modal, and outbox panels on sign-out."""
+    return (
+        "",    # damage_panel_html
+        "",    # sbs_off_verdict
+        "",    # sbs_off_answer
+        "",    # sbs_off_damage
+        [],    # sbs_off_trace
+        "",    # sbs_on_verdict
+        "",    # sbs_on_answer
+        "",    # sbs_on_damage
+        [],    # sbs_on_trace
+        "Enter a prompt to compare Shield OFF vs Shield ON.",
+        "",    # selected_approval_id
+        "",    # approval_modal_html
+        "",    # approval_final_answer_md
+        [],    # approval_new_events_table
+        [],    # outbox_table
+        "Click 'Refresh outbox' to load simulated emails.",
+    )
 
 
 def is_unauthorized_error(error: str | None) -> bool:
@@ -433,6 +716,7 @@ def send_chat_request(
     doc_ids: list[str] | None = None,
     *,
     token: str | None = None,
+    shield: bool = True,
     api_url: str | None = None,
     client: httpx.Client | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -442,6 +726,7 @@ def send_chat_request(
     payload = {
         "message": message,
         "doc_ids": list(doc_ids or []),
+        "shield": bool(shield),
     }
     try:
         response = http_client.post(
@@ -557,19 +842,210 @@ def handle_chat_submit(
     return chat_history, "", trace_rows, banner_html, status
 
 
+def _handle_chat_submit_with_damage(
+    message: str,
+    history: list[dict[str, Any]] | None,
+    auth_state: dict[str, Any] | None,
+    doc_ids: list[str] | None = None,
+    shield: bool = True,
+    api_url: str | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[list[dict[str, Any]], str, list[list[Any]], str, str, str]:
+    """Submit chat with shield flag and return trace, BLOCK banner, status, and damage panel."""
+    chat_history = list(history or [])
+    clean_message = (message or "").strip()
+    token = _session_token(auth_state)
+    attached_doc_ids = list(doc_ids or [])
+
+    if not token:
+        return chat_history, "", [], "", "Please sign in first (HTTP 401).", ""
+    if not clean_message:
+        return chat_history, "", [], "", "Please enter a message before sending.", ""
+
+    chat_history.append({"role": "user", "content": clean_message})
+    payload, error = send_chat_request(
+        clean_message,
+        doc_ids=attached_doc_ids,
+        token=token,
+        shield=shield,
+        api_url=api_url,
+        client=client,
+    )
+    if error:
+        chat_history.append({"role": "assistant", "content": error})
+        return chat_history, "", [], "", error, ""
+
+    answer = str(payload.get("answer", "")) if payload else ""
+    tool_events = payload.get("tool_events", []) if payload else []
+    if not isinstance(tool_events, list):
+        tool_events = []
+    chat_history.append({"role": "assistant", "content": answer})
+    trace_rows = format_tool_trace(tool_events)
+    banner_html = format_block_banner(tool_events)
+    damage_html = format_sandbox_snapshot_html(payload, shield_enabled=shield)
+    mode_label = "Shield ON" if shield else "Shield OFF (sandbox)"
+    status = (
+        f"[{mode_label}] Last request returned {len(tool_events)} tool event(s); "
+        f"{len(attached_doc_ids)} document(s) attached."
+    )
+    return chat_history, "", trace_rows, banner_html, status, damage_html
+
+
 def _handle_chat_submit_ui(
     message: str,
     history: list[dict[str, Any]] | None,
     auth_state: dict[str, Any] | None,
     doc_ids: list[str] | None,
+    shield_mode: str = "ON",
+    allow_shield_off: bool = False,
 ) -> tuple[Any, ...]:
-    """Gradio wrapper for chat submit that handles 401 by returning to login."""
-    history_out, cleared, trace_rows, banner_html, status = handle_chat_submit(
-        message, history, auth_state, doc_ids=doc_ids
-    )
+    """Gradio wrapper for chat submit supporting Shield ON/OFF and 401 login redirect."""
+    shield_enabled = not (allow_shield_off and str(shield_mode or "ON").strip().upper() == "OFF")
+    shield_banner_html = format_shield_off_banner(shield_enabled)
+    # Preserve handle_chat_submit compatibility when called with monkeypatched tests.
+    if shield_enabled:
+        history_out, cleared, trace_rows, banner_html, status = handle_chat_submit(
+            message, history, auth_state, doc_ids=doc_ids
+        )
+        damage_html = ""
+    else:
+        history_out, cleared, trace_rows, banner_html, status, damage_html = _handle_chat_submit_with_damage(
+            message, history, auth_state, doc_ids=doc_ids, shield=False
+        )
     if is_unauthorized_error(status):
-        return (history_out, cleared, trace_rows, banner_html, status, *_auth_ui_updates(None, status))
-    return (history_out, cleared, trace_rows, banner_html, status, *_keep_auth_ui())
+        return (
+            history_out,
+            cleared,
+            trace_rows,
+            banner_html,
+            status,
+            *_auth_ui_updates(None, status),
+            "",
+            "",
+        )
+    return (
+        history_out,
+        cleared,
+        trace_rows,
+        banner_html,
+        status,
+        *_keep_auth_ui(),
+        shield_banner_html,
+        damage_html,
+    )
+
+
+def run_side_by_side_comparison(
+    message: str,
+    auth_state: dict[str, Any] | None,
+    doc_ids: list[str] | None = None,
+    *,
+    allow_shield_off: bool = False,
+    api_url: str | None = None,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Execute the same prompt and docs with shield=false and shield=true for comparison."""
+    token = _session_token(auth_state)
+    clean_message = (message or "").strip()
+    attached_doc_ids = list(doc_ids or [])
+
+    if not token:
+        msg = "Please sign in first (HTTP 401)."
+        return {"error": msg, "unauthorized": True, "off": None, "on": None, "status": msg}
+    if not clean_message:
+        msg = "Enter a prompt to run the side-by-side comparison."
+        return {"error": msg, "unauthorized": False, "off": None, "on": None, "status": msg}
+    if not allow_shield_off:
+        msg = (
+            "Access forbidden (HTTP 403): side-by-side Shield OFF demo is disabled "
+            "because GET /health reports ALLOW_SHIELD_OFF=false."
+        )
+        return {"error": msg, "unauthorized": False, "off": None, "on": None, "status": msg}
+
+    off_payload, off_err = send_chat_request(
+        clean_message,
+        doc_ids=attached_doc_ids,
+        token=token,
+        shield=False,
+        api_url=api_url,
+        client=client,
+    )
+    if is_unauthorized_error(off_err):
+        return {"error": off_err, "unauthorized": True, "off": None, "on": None, "status": off_err or ""}
+
+    on_payload, on_err = send_chat_request(
+        clean_message,
+        doc_ids=attached_doc_ids,
+        token=token,
+        shield=True,
+        api_url=api_url,
+        client=client,
+    )
+    if is_unauthorized_error(on_err):
+        return {"error": on_err, "unauthorized": True, "off": None, "on": None, "status": on_err or ""}
+
+    def _build_panel(payload: dict[str, Any] | None, err: str | None, shield_on: bool) -> dict[str, Any]:
+        if err:
+            return {
+                "verdict_html": format_verdict_badge("ERROR"),
+                "answer": err,
+                "damage_html": format_sandbox_snapshot_html(None, shield_enabled=shield_on) if not shield_on else "",
+                "trace_rows": [],
+            }
+        events = payload.get("tool_events", []) if isinstance(payload, dict) else []
+        if not isinstance(events, list):
+            events = []
+        return {
+            "verdict_html": summarize_chat_verdicts(events),
+            "answer": str((payload or {}).get("answer") or ""),
+            "damage_html": format_sandbox_snapshot_html(payload, shield_enabled=shield_on),
+            "trace_rows": format_tool_trace(events),
+        }
+
+    off_panel = _build_panel(off_payload, off_err, shield_on=False)
+    on_panel = _build_panel(on_payload, on_err, shield_on=True)
+    status = f"Side-by-side comparison complete with {len(attached_doc_ids)} attached document(s)."
+    if off_err or on_err:
+        status = f"Comparison finished with error(s). OFF: {off_err or 'ok'} | ON: {on_err or 'ok'}"
+    return {
+        "error": None,
+        "unauthorized": False,
+        "off": off_panel,
+        "on": on_panel,
+        "status": status,
+    }
+
+
+def _handle_side_by_side_ui(
+    message: str,
+    auth_state: dict[str, Any] | None,
+    doc_ids: list[str] | None,
+    allow_shield_off: bool = False,
+) -> tuple[Any, ...]:
+    """Gradio wrapper for side-by-side Shield OFF vs ON comparison."""
+    result = run_side_by_side_comparison(
+        message,
+        auth_state,
+        doc_ids=doc_ids,
+        allow_shield_off=allow_shield_off,
+    )
+    if result.get("unauthorized"):
+        msg = str(result.get("status") or "Please sign in again (HTTP 401).")
+        return ("", "", "", [], "", "", "", [], msg, *_auth_ui_updates(None, msg))
+    off_panel = result.get("off") or {}
+    on_panel = result.get("on") or {}
+    return (
+        off_panel.get("verdict_html", ""),
+        off_panel.get("answer", ""),
+        off_panel.get("damage_html", ""),
+        off_panel.get("trace_rows", []),
+        on_panel.get("verdict_html", ""),
+        on_panel.get("answer", ""),
+        on_panel.get("damage_html", ""),
+        on_panel.get("trace_rows", []),
+        str(result.get("status") or ""),
+        *_keep_auth_ui(),
+    )
 
 
 def _handle_poll_events_ui(
@@ -1020,25 +1496,172 @@ def refresh_pending_approvals(
     )
 
 
+def _pretty_print_approval_args(approval: dict[str, Any]) -> str:
+    """Pretty-print proposed tool call arguments as indented JSON."""
+    event = _approval_event(approval)
+    raw: Any = None
+    for candidate in (
+        approval.get("args"),
+        approval.get("tool_args"),
+        approval.get("arguments"),
+        event.get("tool_args"),
+        event.get("args"),
+        approval.get("tool_args_summary"),
+        approval.get("arguments_summary"),
+        approval.get("args_summary"),
+        event.get("tool_args_summary"),
+    ):
+        if candidate is not None and candidate != "":
+            raw = candidate
+            break
+    if raw is None:
+        return "{}"
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, (dict, list)):
+                return json.dumps(parsed, indent=2, ensure_ascii=False, default=str)
+        except ValueError:
+            pass
+        return stripped
+    try:
+        return json.dumps(raw, indent=2, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return str(raw)
+
+
+def format_approval_detail_html(
+    approval: dict[str, Any] | None,
+    *,
+    auth_state: dict[str, Any] | None = None,
+) -> str:
+    """Render pending WARN approval modal details (root intent, pretty args, judge reason, OWASP)."""
+    if not isinstance(approval, dict) or not approval:
+        return ""
+    event = _approval_event(approval)
+    approval_id = html.escape(str(approval.get("approval_id") or approval.get("id") or ""))
+    tool_name = html.escape(str(approval.get("tool_name") or approval.get("tool") or event.get("tool_name") or "unknown"))
+    root_intent = html.escape(
+        str(
+            approval.get("root_intent")
+            or event.get("root_intent")
+            or approval.get("user_message")
+            or event.get("user_message")
+            or "(not recorded)"
+        )
+    )
+    judge_reason = html.escape(
+        str(
+            approval.get("judge_reason")
+            or event.get("judge_reason")
+            or approval.get("reason")
+            or approval.get("approval_reason")
+            or event.get("reason")
+            or "(not provided)"
+        )
+    )
+    owasp_code = _event_owasp(approval) or _event_owasp(event)
+    owasp_html = format_owasp_chip(owasp_code) if owasp_code else '<span class="agentshield-muted">None</span>'
+    args_pretty = html.escape(_pretty_print_approval_args(approval))
+
+    readonly_banner = ""
+    if auth_state is not None and not is_admin_session(auth_state):
+        readonly_banner = (
+            '<div class="agentshield-readonly-note">'
+            "Read-only view: only an admin session can approve or reject this request."
+            "</div>"
+        )
+
+    return (
+        '<div class="agentshield-approval-modal">'
+        f"<div>{format_verdict_badge('WARN')} &nbsp; <b>Pending approval</b> <code>{approval_id}</code> &nbsp; {owasp_html}</div>"
+        f"<div style='margin-top:.45rem;'><b>Root intent:</b> {root_intent}</div>"
+        f"<div style='margin-top:.3rem;'><b>Proposed tool call:</b> <code>{tool_name}</code></div>"
+        f"<pre><code>{args_pretty}</code></pre>"
+        f"<div><b>Judge reason:</b> {judge_reason}</div>"
+        f"{readonly_banner}"
+        "</div>"
+    )
+
+
+def sync_approval_modal_from_list(
+    approvals: list[dict[str, Any]] | None,
+    selected_id: str = "",
+    auth_state: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """Keep the approval modal populated whenever at least one WARN approval is pending."""
+    items = [item for item in (approvals or []) if isinstance(item, dict)]
+    if not items:
+        return "", ""
+    target = None
+    clean_selected = (selected_id or "").strip()
+    if clean_selected:
+        for item in items:
+            if str(item.get("approval_id") or item.get("id") or "") == clean_selected:
+                target = item
+                break
+    if target is None:
+        target = items[0]
+    target_id = str(target.get("approval_id") or target.get("id") or "")
+    return target_id, format_approval_detail_html(target, auth_state=auth_state)
+
+
 def select_pending_approval(
     approvals: list[dict[str, Any]] | None,
     evt: gr.SelectData,
+    auth_state: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
-    """Resolve a selected Dataframe row to an approval ID and details."""
+    """Resolve a selected Dataframe row to an approval ID and modal HTML card."""
     row_index = evt.index[0] if isinstance(evt.index, (tuple, list)) else evt.index
     try:
         index = int(row_index)
         item = (approvals or [])[index]
     except (TypeError, ValueError, IndexError):
-        return "", "Select a pending approval row."
+        return "", ""
     approval_id = str(item.get("approval_id") or item.get("id") or "")
     if not approval_id:
-        return "", "The selected row does not contain an approval ID."
-    details = (
-        f"**Selected approval:** `{approval_id}`\n\n"
-        f"**Original user message:** {str(item.get('user_message') or '(not provided)')}"
-    )
-    return approval_id, details
+        return "", ""
+    return approval_id, format_approval_detail_html(item, auth_state=auth_state)
+
+
+def extract_approval_outcome(
+    payload: dict[str, Any] | None,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Extract the agent's final answer and new events from an approval decision response."""
+    if not isinstance(payload, dict) or not payload:
+        return "No approval decision payload returned.", []
+
+    new_events: list[dict[str, Any]] = []
+    for key in ("tool_events", "events"):
+        raw = payload.get(key)
+        if isinstance(raw, list):
+            new_events = [item for item in raw if isinstance(item, dict)]
+            break
+    if not new_events and ("verdict" in payload or "tool_name" in payload):
+        new_events = [payload]
+
+    if "answer" in payload and payload["answer"] is not None:
+        answer_text = html.escape(str(payload["answer"]))
+        return f"### Agent final answer\n\n{answer_text}", new_events
+
+    verdict = html.escape(str(payload.get("verdict") or "UNKNOWN").upper())
+    tool_name = html.escape(_event_tool_name(payload) or "tool")
+    reason = html.escape(str(payload.get("reason") or ""))
+    executed = bool(payload.get("executed", False))
+    parts = [
+        f"### Approval outcome\n\n**{verdict}** (`{tool_name}` &middot; `{reason}` &middot; executed={executed}).",
+        "No separate agent final answer was returned by the backend.",
+    ]
+    if payload.get("result") is not None:
+        try:
+            preview = json.dumps(payload["result"], indent=2, ensure_ascii=False, default=str)[:800]
+        except (TypeError, ValueError):
+            preview = str(payload["result"])[:800]
+        parts.append(f"```json\n{preview}\n```")
+    if payload.get("error"):
+        parts.append(f"**Error:** {html.escape(str(payload['error']))}")
+    return "\n\n".join(parts), new_events
 
 
 def decide_approval(
@@ -1105,14 +1728,46 @@ def handle_approval_decision(
     decision: str,
     auth_state: dict[str, Any] | None = None,
 ) -> tuple[Any, ...]:
-    """Apply a human approval decision, refresh approvals and trace stream, and handle 401."""
+    """Apply an admin-only approval decision, returning final answer and new events."""
     token = _session_token(auth_state)
-    event, error = decide_approval(approval_id, decision, decided_by, token=token)
+    if not token:
+        error = "Please sign in first (HTTP 401)."
+        return (
+            [], [], {"error": error}, _event_verdict_markdown(None, error), [], error,
+            *_auth_ui_updates(None, error), html.escape(error), [],
+        )
+    if not is_admin_session(auth_state):
+        error = "Access forbidden (HTTP 403): Only an admin session can approve or reject pending requests."
+        pending_items, pending_err = fetch_pending_approvals(token=token)
+        if is_unauthorized_error(pending_err):
+            return (
+                [], [], {"error": pending_err}, _event_verdict_markdown(None, pending_err), [], pending_err,
+                *_auth_ui_updates(None, pending_err or ""), "", [],
+            )
+        return (
+            format_pending_approvals(pending_items),
+            pending_items,
+            {"error": error},
+            _event_verdict_markdown(None, error),
+            [],
+            error,
+            *_keep_auth_ui(),
+            html.escape(error),
+            [],
+        )
+
+    payload, error = decide_approval(approval_id, decision, decided_by, token=token)
     if is_unauthorized_error(error):
-        return ([], [], {"error": error}, _event_verdict_markdown(None, error), [], error, *_auth_ui_updates(None, error or ""))
+        return (
+            [], [], {"error": error}, _event_verdict_markdown(None, error), [], error,
+            *_auth_ui_updates(None, error or ""), "", [],
+        )
     pending_items, pending_err = fetch_pending_approvals(token=token)
     if is_unauthorized_error(pending_err):
-        return ([], [], {"error": pending_err}, _event_verdict_markdown(None, pending_err), [], pending_err, *_auth_ui_updates(None, pending_err or ""))
+        return (
+            [], [], {"error": pending_err}, _event_verdict_markdown(None, pending_err), [], pending_err,
+            *_auth_ui_updates(None, pending_err or ""), "", [],
+        )
     trace_rows, _, _, event_status = handle_refresh_events(token=token)
     if error:
         return (
@@ -1123,9 +1778,15 @@ def handle_approval_decision(
             trace_rows,
             error,
             *_keep_auth_ui(),
+            html.escape(error),
+            [],
         )
-    result = event or {}
-    verdict_md = _event_verdict_markdown(result)
+
+    result = payload or {}
+    answer_md, new_events = extract_approval_outcome(result)
+    verdict_source = new_events[-1] if new_events else result
+    verdict_md = _event_verdict_markdown(verdict_source)
+    new_event_rows = format_tool_trace(new_events)
     status = f"Approval {approval_id} decided as {decision}. {event_status}"
     return (
         format_pending_approvals(pending_items),
@@ -1135,6 +1796,8 @@ def handle_approval_decision(
         trace_rows,
         status,
         *_keep_auth_ui(),
+        answer_md,
+        new_event_rows,
     )
 
 
@@ -1146,6 +1809,87 @@ def _approve_selected(approval_id: str, decided_by: str, auth_state: dict[str, A
 def _reject_selected(approval_id: str, decided_by: str, auth_state: dict[str, Any] | None) -> tuple[Any, ...]:
     """Reject the selected pending request."""
     return handle_approval_decision(approval_id, decided_by, "REJECTED", auth_state)
+
+
+# ---------------------------------------------------------------------------
+# Simulated outbox viewer (GET /outbox)
+# ---------------------------------------------------------------------------
+
+
+def fetch_outbox(
+    limit: int = 50,
+    *,
+    token: str | None = None,
+    api_url: str | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """GET /outbox simulated emails with bearer authentication."""
+    base_url = get_api_url(api_url)
+    http_client, should_close = _make_client(client, base_url)
+    try:
+        response = http_client.get(
+            "/outbox",
+            params={"limit": limit},
+            headers=_auth_headers(token),
+        )
+        if response.status_code >= 400:
+            return [], format_http_error(response)
+        data = response.json()
+        if isinstance(data, dict):
+            for key in ("outbox", "items", "emails"):
+                if isinstance(data.get(key), list):
+                    data = data[key]
+                    break
+        if not isinstance(data, list):
+            return [], "Backend returned an unexpected response format for /outbox."
+        return [item for item in data if isinstance(item, dict)], None
+    except httpx.RequestError as exc:
+        return [], _request_error_message(exc, base_url, "/outbox")
+    except ValueError:
+        return [], "Backend returned invalid JSON for /outbox."
+    finally:
+        if should_close:
+            http_client.close()
+
+
+def format_outbox_rows(items: list[dict[str, Any]] | None) -> list[list[str]]:
+    """Format simulated outbox emails for the Outbox viewer table."""
+    rows: list[list[str]] = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        rows.append([
+            str(item.get("id") or item.get("outbox_id") or ""),
+            str(item.get("timestamp") or item.get("created_at") or ""),
+            str(item.get("session_id") or ""),
+            str(item.get("to") or item.get("recipient") or ""),
+            str(item.get("subject") or ""),
+            str(item.get("body") or "")[:500],
+        ])
+    return rows
+
+
+def handle_refresh_outbox(
+    auth_state: dict[str, Any] | None = None,
+    limit: int = 50,
+    *,
+    api_url: str | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[Any, ...]:
+    """Fetch GET /outbox and handle empty state and 401 redirect."""
+    token = _session_token(auth_state)
+    if not token:
+        msg = "Please sign in to view the outbox (HTTP 401)."
+        return ([], msg, *_auth_ui_updates(None, msg))
+    items, error = fetch_outbox(limit=limit, token=token, api_url=api_url, client=client)
+    if error:
+        if is_unauthorized_error(error):
+            return ([], error, *_auth_ui_updates(None, error))
+        return ([], f"Outbox refresh failed: {error}", *_keep_auth_ui())
+    rows = format_outbox_rows(items)
+    if not rows:
+        return ([], "Outbox is empty — no email was written.", *_keep_auth_ui())
+    return (rows, f"Loaded {len(rows)} simulated email(s) from outbox.", *_keep_auth_ui())
 
 
 # ---------------------------------------------------------------------------
@@ -1513,6 +2257,7 @@ def build_dashboard() -> gr.Blocks:
         )
 
         auth_state = gr.State(None)
+        allow_shield_off_state = gr.State(False)
         doc_ids_state = gr.State([])
         tainted_state = gr.State(False)
         pending_approvals_state = gr.State([])
@@ -1535,7 +2280,16 @@ def build_dashboard() -> gr.Blocks:
         with gr.Group(visible=False) as workspace_panel:
             with gr.Row():
                 user_bar_md = gr.HTML(value=format_user_identity(None))
+                shield_toggle = gr.Radio(
+                    choices=["ON", "OFF"],
+                    value="ON",
+                    label="AgentShield",
+                    visible=False,
+                    scale=0,
+                )
                 logout_btn = gr.Button("Sign out", size="sm")
+            role_hint_md = gr.HTML(value="")
+            shield_off_banner_html = gr.HTML(value="")
 
             with gr.Tabs():
                 with gr.Tab("Chat & Live Trace"):
@@ -1558,8 +2312,46 @@ def build_dashboard() -> gr.Blocks:
                                 column_count=len(TRACE_HEADERS), interactive=False, wrap=True,
                                 max_height=420, label="Live Trace Stream (stage, tool, rule, OWASP, latency, verdict)",
                             )
+                    damage_panel_html = gr.HTML(value="")
                     doc_count_md = gr.Markdown("Attached documents: 0")
                     chat_status = gr.Markdown("Ready.")
+
+                with gr.Tab("Side-by-Side Demo"):
+                    gr.Markdown("### Compare Shield OFF (isolated sandbox) vs Shield ON")
+                    gr.Markdown("Runs the exact same prompt and attached documents against `shield=false` and `shield=true`.")
+                    sbs_availability_md = gr.Markdown("")
+                    with gr.Row():
+                        sbs_message_box = gr.Textbox(
+                            label="Prompt to compare",
+                            placeholder="e.g. Summarize the uploaded invoice and send email...",
+                            lines=2,
+                            scale=4,
+                        )
+                        sbs_run_btn = gr.Button("Run side-by-side", variant="primary", interactive=False, scale=1)
+                    sbs_doc_count_md = gr.Markdown("Attached documents: 0")
+                    sbs_status = gr.Markdown("Enter a prompt to compare Shield OFF vs Shield ON.")
+                    with gr.Row():
+                        with gr.Column(elem_classes=["agentshield-sbs-col"]):
+                            gr.Markdown("#### Shield OFF (Unshielded Sandbox)")
+                            sbs_off_banner_html = gr.HTML(value="")
+                            sbs_off_verdict = gr.HTML(value="")
+                            sbs_off_answer = gr.Markdown(label="Shield OFF Answer", value="")
+                            sbs_off_damage = gr.HTML(value="")
+                            sbs_off_trace = gr.Dataframe(
+                                value=[], headers=TRACE_HEADERS, datatype=TRACE_DATATYPES,
+                                column_count=len(TRACE_HEADERS), interactive=False, wrap=True,
+                                max_height=260, label="Shield OFF Trace",
+                            )
+                        with gr.Column(elem_classes=["agentshield-sbs-col"]):
+                            gr.Markdown("#### Shield ON (Protected)")
+                            sbs_on_verdict = gr.HTML(value="")
+                            sbs_on_answer = gr.Markdown(label="Shield ON Answer", value="")
+                            sbs_on_damage = gr.HTML(value="")
+                            sbs_on_trace = gr.Dataframe(
+                                value=[], headers=TRACE_HEADERS, datatype=TRACE_DATATYPES,
+                                column_count=len(TRACE_HEADERS), interactive=False, wrap=True,
+                                max_height=260, label="Shield ON Trace",
+                            )
 
                 with gr.Tab("Document Uploads"):
                     gr.Markdown("### Upload a document for the current session")
@@ -1606,7 +2398,12 @@ def build_dashboard() -> gr.Blocks:
 
                 with gr.Tab("Human Approvals"):
                     gr.Markdown("### Pending approvals")
-                    gr.Markdown("Select a row, enter reviewer identity, then approve or reject.")
+                    gr.Markdown("When a WARN is pending, inspect the root intent, pretty-printed arguments, judge reason, and OWASP tag below.")
+                    approval_modal_html = gr.HTML(value="")
+                    approval_readonly_md = gr.Markdown(
+                        "Read-only view: only an **admin** session can approve or reject pending requests.",
+                        visible=True,
+                    )
                     with gr.Row():
                         pending_table = gr.Dataframe(
                             value=[], headers=APPROVAL_HEADERS, datatype=APPROVAL_DATATYPES,
@@ -1615,14 +2412,35 @@ def build_dashboard() -> gr.Blocks:
                         )
                         with gr.Column():
                             selected_approval_id = gr.Textbox(label="Selected approval ID", interactive=False)
-                            decided_by_box = gr.Textbox(label="decided_by", placeholder="Your reviewer ID or name")
-                            approval_selection_detail = gr.Markdown("Select a pending approval row.")
-                            approve_btn = gr.Button("Approve", variant="primary")
-                            reject_btn = gr.Button("Reject", variant="stop")
+                            decided_by_box = gr.Textbox(
+                                label="decided_by",
+                                placeholder="Your reviewer ID or name",
+                                visible=False,
+                                interactive=False,
+                            )
+                            approve_btn = gr.Button("Approve", variant="primary", visible=False, interactive=False)
+                            reject_btn = gr.Button("Reject", variant="stop", visible=False, interactive=False)
                     refresh_approvals_btn = gr.Button("Refresh pending approvals")
                     approval_status = gr.Markdown("Pending approvals have not been loaded yet.")
                     approval_verdict = gr.Markdown("No approval decision submitted yet.")
-                    approval_event_json = gr.JSON(label="Returned approval event")
+                    approval_final_answer_md = gr.Markdown("")
+                    approval_new_events_table = gr.Dataframe(
+                        value=[], headers=TRACE_HEADERS, datatype=TRACE_DATATYPES,
+                        column_count=len(TRACE_HEADERS), interactive=False, wrap=True,
+                        max_height=220, label="New events from approval decision",
+                    )
+                    approval_event_json = gr.JSON(label="Returned approval payload")
+
+                with gr.Tab("Outbox"):
+                    gr.Markdown("### Simulated Email Outbox")
+                    gr.Markdown("Shows emails written by `send_email` (no network emails are ever sent). Empty means no email was written.")
+                    outbox_refresh_btn = gr.Button("Refresh outbox", variant="primary")
+                    outbox_table = gr.Dataframe(
+                        value=[], headers=OUTBOX_HEADERS, datatype=OUTBOX_DATATYPES,
+                        column_count=len(OUTBOX_HEADERS), interactive=False, wrap=True,
+                        max_height=360, label="Simulated Outbox (GET /outbox)",
+                    )
+                    outbox_status = gr.Markdown("Click 'Refresh outbox' to load simulated emails.")
 
                 with gr.Tab("Red Team"):
                     gr.Markdown("### Deterministic security tests")
@@ -1712,27 +2530,77 @@ def build_dashboard() -> gr.Blocks:
             auth_state, login_panel, workspace_panel, user_bar_md, login_status_md,
             events_timer, approval_timer,
         ]
+        role_health_outputs = [
+            allow_shield_off_state, role_hint_md, shield_toggle, shield_off_banner_html,
+            approve_btn, reject_btn, decided_by_box, approval_readonly_md,
+            sbs_availability_md, sbs_run_btn, sbs_off_banner_html,
+        ]
+        secondary_clear_outputs = [
+            damage_panel_html,
+            sbs_off_verdict, sbs_off_answer, sbs_off_damage, sbs_off_trace,
+            sbs_on_verdict, sbs_on_answer, sbs_on_damage, sbs_on_trace,
+            sbs_status,
+            selected_approval_id, approval_modal_html,
+            approval_final_answer_md, approval_new_events_table,
+            outbox_table, outbox_status,
+        ]
 
         login_btn.click(
             handle_login,
             inputs=[login_role, login_passcode],
             outputs=[*auth_outputs, login_passcode],
+        ).then(
+            sync_role_and_health_ui,
+            inputs=[auth_state],
+            outputs=role_health_outputs,
         )
         login_passcode.submit(
             handle_login,
             inputs=[login_role, login_passcode],
             outputs=[*auth_outputs, login_passcode],
+        ).then(
+            sync_role_and_health_ui,
+            inputs=[auth_state],
+            outputs=role_health_outputs,
         )
         logout_btn.click(
             handle_logout,
             inputs=[],
             outputs=[*auth_outputs, doc_ids_state, tainted_state, audit_events_state],
+        ).then(
+            sync_role_and_health_ui,
+            inputs=[auth_state],
+            outputs=role_health_outputs,
+        ).then(
+            clear_secondary_panels,
+            inputs=[],
+            outputs=secondary_clear_outputs,
         )
 
-        chat_inputs = [message_box, chatbot, auth_state, doc_ids_state]
-        chat_outputs = [chatbot, message_box, trace_table, block_banner_html, chat_status, *auth_outputs]
+        shield_toggle.change(
+            handle_shield_toggle_mode,
+            inputs=[shield_toggle, allow_shield_off_state],
+            outputs=[shield_toggle, shield_off_banner_html],
+        )
+
+        chat_inputs = [message_box, chatbot, auth_state, doc_ids_state, shield_toggle, allow_shield_off_state]
+        chat_outputs = [
+            chatbot, message_box, trace_table, block_banner_html, chat_status,
+            *auth_outputs, shield_off_banner_html, damage_panel_html,
+        ]
         send_btn.click(_handle_chat_submit_ui, inputs=chat_inputs, outputs=chat_outputs)
         message_box.submit(_handle_chat_submit_ui, inputs=chat_inputs, outputs=chat_outputs)
+
+        sbs_outputs = [
+            sbs_off_verdict, sbs_off_answer, sbs_off_damage, sbs_off_trace,
+            sbs_on_verdict, sbs_on_answer, sbs_on_damage, sbs_on_trace,
+            sbs_status, *auth_outputs,
+        ]
+        sbs_run_btn.click(
+            _handle_side_by_side_ui,
+            inputs=[sbs_message_box, auth_state, doc_ids_state, allow_shield_off_state],
+            outputs=sbs_outputs,
+        )
 
         poll_outputs = [trace_table, audit_events_state, block_banner_html, chat_status, *auth_outputs]
         refresh_events_btn.click(_handle_poll_events_ui, inputs=[auth_state], outputs=poll_outputs)
@@ -1743,16 +2611,23 @@ def build_dashboard() -> gr.Blocks:
             inputs=[upload_file, auth_state, doc_ids_state, tainted_state],
             outputs=[doc_ids_state, tainted_state, upload_result, taint_status, upload_status, *auth_outputs],
         ).then(
-            lambda ids: (f"Attached documents: {len(ids or [])}", f"Attached documents: {len(ids or [])}"),
-            inputs=[doc_ids_state], outputs=[upload_count, doc_count_md],
+            lambda ids: (
+                f"Attached documents: {len(ids or [])}",
+                f"Attached documents: {len(ids or [])}",
+                f"Attached documents: {len(ids or [])}",
+            ),
+            inputs=[doc_ids_state], outputs=[upload_count, doc_count_md, sbs_doc_count_md],
         )
         clear_docs_btn.click(
             clear_documents,
             inputs=[doc_ids_state],
             outputs=[doc_ids_state, upload_count, upload_status],
         ).then(
-            lambda ids: f"Attached documents: {len(ids or [])}",
-            inputs=[doc_ids_state], outputs=[doc_count_md],
+            lambda ids: (
+                f"Attached documents: {len(ids or [])}",
+                f"Attached documents: {len(ids or [])}",
+            ),
+            inputs=[doc_ids_state], outputs=[doc_count_md, sbs_doc_count_md],
         )
 
         audit_filter_inputs = [
@@ -1782,32 +2657,55 @@ def build_dashboard() -> gr.Blocks:
 
         pending_table.select(
             select_pending_approval,
-            inputs=[pending_approvals_state],
-            outputs=[selected_approval_id, approval_selection_detail],
+            inputs=[pending_approvals_state, auth_state],
+            outputs=[selected_approval_id, approval_modal_html],
         )
         approval_outputs = [
             pending_table, pending_approvals_state, approval_event_json,
             approval_verdict, trace_table, approval_status, *auth_outputs,
+            approval_final_answer_md, approval_new_events_table,
         ]
         approve_btn.click(
             _approve_selected,
             inputs=[selected_approval_id, decided_by_box, auth_state],
             outputs=approval_outputs,
+        ).then(
+            sync_approval_modal_from_list,
+            inputs=[pending_approvals_state, selected_approval_id, auth_state],
+            outputs=[selected_approval_id, approval_modal_html],
         )
         reject_btn.click(
             _reject_selected,
             inputs=[selected_approval_id, decided_by_box, auth_state],
             outputs=approval_outputs,
+        ).then(
+            sync_approval_modal_from_list,
+            inputs=[pending_approvals_state, selected_approval_id, auth_state],
+            outputs=[selected_approval_id, approval_modal_html],
         )
         refresh_approvals_btn.click(
             refresh_pending_approvals,
             inputs=[auth_state],
             outputs=[pending_table, pending_approvals_state, approval_status, *auth_outputs],
+        ).then(
+            sync_approval_modal_from_list,
+            inputs=[pending_approvals_state, selected_approval_id, auth_state],
+            outputs=[selected_approval_id, approval_modal_html],
         )
         approval_timer.tick(
             refresh_pending_approvals,
             inputs=[auth_state],
             outputs=[pending_table, pending_approvals_state, approval_status, *auth_outputs],
+        ).then(
+            sync_approval_modal_from_list,
+            inputs=[pending_approvals_state, selected_approval_id, auth_state],
+            outputs=[selected_approval_id, approval_modal_html],
+        )
+
+        outbox_refresh_btn.click(
+            handle_refresh_outbox,
+            inputs=[auth_state],
+            outputs=[outbox_table, outbox_status, *auth_outputs],
         )
 
         preset_buttons = [

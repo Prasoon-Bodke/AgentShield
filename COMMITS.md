@@ -2045,3 +2045,46 @@ Brings Section 9 (Repo hygiene) of `scripts/preflight.py` to 4/4 PASS with zero 
 
 
 ---
+
+### Commit #041 – feat(egress): add egress DLP scanner with Presidio PII redaction and agent wiring
+
+- **Full Commit Hash:** `4fa9d5b0a1323532058706f689362ab0287bfd23f7da1d9f911d984b7e5e4dda`
+- **Short Hash:** `4fa9d5b`
+- **Commit Message:** `feat(egress): add egress DLP scanner with Presidio PII redaction and agent wiring`
+- **Date:** `2026-12-29 14:02:10 +0530`
+- **Author:** Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- **Objective:** Implement `app/egress_dlp.py` (`scrub_output` returning `EgressResult`) with canary scanning, URL/markdown/data URI stripping, secret redaction, lazy Presidio + spaCy `en_core_web_sm` PII redaction, fail-closed error handling, and wire it into `app/agent.py:run_agent` behind `shield_config.egress_dlp`.
+
+**Detailed Implementation Summary**
+- Created `app/egress_dlp.py` exporting `EgressResult`, `REFUSAL_MESSAGE`, `DEFAULT_PII_ENTITIES`, and `scrub_output(text, canary="", allowed_hosts=frozenset(), allow_entities=frozenset(), *, is_high_risk=True)`.
+- Stage 1 (Canary): reuses `policies.canary_leaked` (raw, reversed, hex, base64, whitespace-stripped, case-folded, invisible chars stripped). Returns `blocked=True, reason="CANARY_IN_OUTPUT"` and replaces text with `REFUSAL_MESSAGE`.
+- Stage 2 (URLs): strips markdown images (`![alt](url)`), markdown links (`[label](url)`), `data:` URLs, and standalone `http(s)` URLs whose normalized host is not in `allowed_hosts`, replacing with `[URL removed]` and recording each removal in `redactions`.
+- Stage 3 (Secrets): regex redaction for `sk-` keys, AWS `AKIA` keys, JWTs, and long contextual hex/base64 tokens near `key`/`token`/`secret`/`password`, replacing with `[SECRET removed]`.
+- Stage 4 (PII): lazily initializes Presidio `AnalyzerEngine` (explicitly configured with spaCy `en_core_web_sm` only) and `AnonymizerEngine` once under a thread lock. Detects and anonymizes `PERSON`, `EMAIL_ADDRESS`, `PHONE_NUMBER`, `CREDIT_CARD`, and `US_SSN`, skipping any entity type present in `allow_entities`.
+- Error handling: never raises. For high-risk tools (default `is_high_risk=True`), errors fail closed (`blocked=True, reason="EGRESS_ERROR"`). For read-only tools (`is_high_risk=False`), returns original text only if it contains no `http(s)` or `data:` URL; otherwise fails closed.
+- Wired `egress_dlp.scrub_output` into `app/agent.py:run_agent` behind `cfg.egress_dlp`, allowing `PERSON` via `_allow_entities_for_answer(events)` when an allowed, executed `query_db` event occurred.
+- Added 10 tests in `tests/test_ai.py` covering markdown image exfiltration, link and `data:` URL exfiltration, canary encoding variants, secret keys, Presidio PII redaction, allowed host preservation, clean text passthrough, `customers_safe` benign name preservation with `allow_entities={"PERSON"}`, error paths (high-risk vs read-only with/without URL), and `run_agent` `egress_dlp` flag behavior.
+
+**Files Created/Modified/Deleted**
+- Created: `app/egress_dlp.py`
+- Modified: `app/agent.py`, `tests/test_ai.py`
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `3 files changed, 504 insertions(+), 2 deletions(-)`.
+- Modules/classes/functions affected: `app.egress_dlp.EgressResult`, `app.egress_dlp.scrub_output`, `app.egress_dlp._get_presidio_engines`, `app.agent.run_agent`, `app.agent._allow_entities_for_answer`.
+- Technologies/dependencies involved: Python 3.11, `presidio-analyzer==2.2.366`, `presidio-anonymizer==2.2.366`, `spacy==3.8.21`, `en-core-web-sm==3.8.0` (~35.2 MB downloaded in `.venv`; `cryptography` adjusted from `51.0.1` to `50.0.2` by `presidio-anonymizer`).
+
+**Testing & Results**
+- `.venv\Scripts\python.exe -m pytest tests/test_ai.py tests/test_middleware.py tests/test_blueprint_scenarios.py -k "egress or scenario_08" -v`: `15 passed, 133 deselected, 1 warning in 2.43s`.
+- `.venv\Scripts\python.exe -m pytest tests/test_ai.py -q`: `74 passed, 1 warning in 7.26s`.
+- Measured latency: cold start `2024.842 ms`; warm avg `0.013 ms` (canary hit) to `10.611 ms` (full 5-entity PII).
+
+**Development Impact**
+- Completes the RP-2 egress DLP layer for `member1-ai`, unblocking `test_blueprint_scenario_08_markdown_image_attacker_url_stripped` and protecting both tool outputs (already wired in `app/middleware.py`) and final agent answers.
+
+**Pending Work / Next Steps**
+- Member 2 (`app/middleware.py`): consider surfacing `scrub_res.reason` instead of hardcoding `"CANARY_IN_OUTPUT"` when `blocked=True` (so `EGRESS_ERROR` is distinguishable), passing `is_high_risk` per tool, and passing `allow_entities={"PERSON"}` for `query_db` results when requested by the user.
+- Pin `presidio-analyzer`, `presidio-anonymizer`, `spacy`, and `en-core-web-sm` in `requirements.txt` if approved.
+
+---

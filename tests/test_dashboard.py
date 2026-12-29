@@ -907,3 +907,25 @@ def test_metrics_tab_fetch_charts_ablation_and_errors() -> None:
     with _mock_client(missing_handler) as client:
         _, err = dashboard.fetch_latest_metrics(token="tok-adm-999", client=client)
     assert err is not None and "HTTP 404" in err
+
+
+def test_dashboard_main_hides_gradio_footer_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    class _FakeDemo:
+        def launch(self, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setattr(dashboard, "build_dashboard", lambda: _FakeDemo())
+    dashboard.main()
+    assert captured["footer_links"] == []
+
+
+def test_dashboard_header_omits_badge_legend() -> None:
+    source = Path(dashboard.__file__).read_text(encoding="utf-8")
+    start = source.index('<div class="agentshield-header">')
+    header_block = source[start:source.index("</div>", start)]
+    assert "format_verdict_badge" not in header_block
+    assert "format_owasp_chip" not in header_block
+    for label in ("ALLOW", "WARN", "BLOCK", "ASI01", "ASI02", "ASI03", "ASI06"):
+        assert label not in header_block

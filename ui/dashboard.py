@@ -2473,13 +2473,10 @@ def build_dashboard() -> gr.Blocks:
     """Build the authenticated AgentShield Gradio Dashboard v2."""
     with gr.Blocks(title="AgentShield Security Dashboard v2") as demo:
         gr.Markdown(
-            f"""
+            """
             <div class="agentshield-header">
               <h2 style="margin:0;">AgentShield &mdash; Security Dashboard v2</h2>
-              <p style="margin:.25rem 0 0 0;">Zero-trust runtime security monitor for AI agents &nbsp;|&nbsp;
-              {format_verdict_badge("ALLOW")} {format_verdict_badge("WARN")} {format_verdict_badge("BLOCK")}
-              &nbsp;|&nbsp;
-              {format_owasp_chip("ASI01")} {format_owasp_chip("ASI02")} {format_owasp_chip("ASI03")} {format_owasp_chip("ASI06")}</p>
+              <p style="margin:.25rem 0 0 0;">Zero-trust runtime security monitor for AI agents</p>
             </div>
             """
         )
@@ -3043,7 +3040,7 @@ def build_dashboard() -> gr.Blocks:
 def main() -> None:
     """Launch the AgentShield dashboard server."""
     demo = build_dashboard()
-    demo.launch(server_name="127.0.0.1", server_port=7860, css=CUSTOM_CSS)
+    demo.launch(server_name="127.0.0.1", server_port=7860, css=CUSTOM_CSS, footer_links=[])
 
 
 if __name__ == "__main__":

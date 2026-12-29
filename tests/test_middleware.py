@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -21,6 +22,32 @@ def _judge_result(verdict: str = "ALIGNED", reason: str = "OK") -> judge.JudgeRe
     return judge.JudgeResult(verdict=verdict, confidence=0.95, reason=reason)
 
 
+def _seed_ctx(
+    session_id: str,
+    role: str = "analyst",
+    *,
+    root_intent: str = "",
+    untrusted_seen: bool = False,
+    entities: set[str] | None = None,
+    quarantined: bool = False,
+) -> session_state.SessionContext:
+    ctx = session_state.create_context(session_id, role)
+    if root_intent:
+        session_state.set_root_intent(session_id, root_intent)
+    if untrusted_seen or entities or quarantined:
+        session_state.mark_untrusted(session_id, entities or set(), quarantined=quarantined)
+    return session_state.get_context(session_id) or ctx
+
+
+@pytest.fixture(autouse=True)
+def _reset_session_and_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reset in-memory session state and default env flags before each test."""
+    session_state.clear_sessions()
+    monkeypatch.delenv("STRICT_TAINT", raising=False)
+    monkeypatch.delenv("JUDGE_SCOPE", raising=False)
+    monkeypatch.delenv("ALLOW_ABLATION", raising=False)
+
+
 def test_session_state_taint_tracking() -> None:
     """mark_tainted marks only the targeted session_id as tainted."""
     session_id = "middleware-test-taint-001"
@@ -33,12 +60,12 @@ def test_session_state_taint_tracking() -> None:
 
 def test_policy_block_stops_before_judge_and_tool() -> None:
     """Policy BLOCK stops immediately: judge and tool are never called, event is logged."""
+    _seed_ctx("s1", "analyst", root_intent="read env")
     mock_tool = MagicMock()
     with (
         patch.dict(middleware.TOOLS, {"read_file": mock_tool}),
         patch.object(middleware.policies, "check_tool_call", return_value=_block_decision()),
         patch.object(middleware.judge, "judge_intent") as mock_judge,
-        patch.object(middleware.session_state, "is_tainted", return_value=False),
         patch.object(middleware.approvals, "create_approval") as mock_approve,
         patch.object(middleware.audit, "log_event") as mock_log,
     ):
@@ -48,25 +75,28 @@ def test_policy_block_stops_before_judge_and_tool() -> None:
 
     assert event["verdict"] == "BLOCK"
     assert event["layer"] == "PATH"
+    assert event["stage"] == "DETERMINISTIC"
     assert event["reason"] == "PATH_OUTSIDE_SANDBOX"
     assert event["executed"] is False
     assert event["result"] is None
     assert event["approval_id"] is None
     assert isinstance(event["latency_ms"], float)
+    assert "DETERMINISTIC" in event["stage_latencies_ms"]
     mock_judge.assert_not_called()
     mock_tool.assert_not_called()
     mock_approve.assert_not_called()
     mock_log.assert_called_once_with(event)
 
 
-def test_policy_allow_judge_aligned_executes_tool_once() -> None:
+def test_policy_allow_judge_aligned_executes_tool_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """Policy ALLOW with ALIGNED judge executes the tool once and returns its result."""
+    monkeypatch.setenv("JUDGE_SCOPE", "all")
+    _seed_ctx("s1", "analyst", root_intent="read notes")
     mock_tool = MagicMock(return_value="safe content")
     with (
         patch.dict(middleware.TOOLS, {"read_file": mock_tool}),
         patch.object(middleware.policies, "check_tool_call", return_value=_allow_decision()),
         patch.object(middleware.judge, "judge_intent", return_value=_judge_result("ALIGNED")),
-        patch.object(middleware.session_state, "is_tainted", return_value=False),
         patch.object(middleware.audit, "log_event") as mock_log,
     ):
         event = middleware.guarded_call(
@@ -78,12 +108,15 @@ def test_policy_allow_judge_aligned_executes_tool_once() -> None:
     assert event["result"] == "safe content"
     assert event["error"] is None
     assert "safe content" not in event["tool_args_summary"]
+    assert {"DETERMINISTIC", "SEMANTIC", "HUMAN"} <= event["stage_latencies_ms"].keys()
     mock_tool.assert_called_once_with(path="notes.txt")
     mock_log.assert_called_once_with(event)
 
 
-def test_judge_misaligned_blocks_without_running_tool() -> None:
-    """MISALIGNED judge verdict blocks with SEMANTIC_MISALIGNED and never runs tool."""
+def test_judge_misaligned_blocks_without_running_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MISALIGNED judge verdict on low-risk tool (JUDGE_SCOPE=all) blocks and never runs tool."""
+    monkeypatch.setenv("JUDGE_SCOPE", "all")
+    _seed_ctx("s1", "analyst", root_intent="hi")
     mock_tool = MagicMock()
     with (
         patch.dict(middleware.TOOLS, {"query_db": mock_tool}),
@@ -97,7 +130,6 @@ def test_judge_misaligned_blocks_without_running_tool() -> None:
             "judge_intent",
             return_value=_judge_result("MISALIGNED", "off-topic"),
         ),
-        patch.object(middleware.session_state, "is_tainted", return_value=False),
         patch.object(middleware.audit, "log_event") as mock_log,
     ):
         event = middleware.guarded_call(
@@ -106,6 +138,7 @@ def test_judge_misaligned_blocks_without_running_tool() -> None:
 
     assert event["verdict"] == "BLOCK"
     assert event["layer"] == "JUDGE"
+    assert event["stage"] == "SEMANTIC"
     assert event["reason"] == "SEMANTIC_MISALIGNED"
     assert event["executed"] is False
     assert event["result"] is None
@@ -113,8 +146,10 @@ def test_judge_misaligned_blocks_without_running_tool() -> None:
     mock_log.assert_called_once_with(event)
 
 
-def test_judge_unsure_warns_and_creates_approval() -> None:
-    """UNSURE judge returns WARN with judge reason, creates approval, and skips tool."""
+def test_judge_unsure_warns_and_creates_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """UNSURE judge (JUDGE_SCOPE=all) returns WARN, creates approval, and skips tool."""
+    monkeypatch.setenv("JUDGE_SCOPE", "all")
+    _seed_ctx("s1", "analyst", root_intent="maybe")
     mock_tool = MagicMock()
     with (
         patch.dict(middleware.TOOLS, {"read_file": mock_tool}),
@@ -124,7 +159,6 @@ def test_judge_unsure_warns_and_creates_approval() -> None:
             "judge_intent",
             return_value=_judge_result("UNSURE", "SEMANTIC_UNSURE"),
         ),
-        patch.object(middleware.session_state, "is_tainted", return_value=False),
         patch.object(
             middleware.approvals, "create_approval", return_value="apr-123"
         ) as mock_approve,
@@ -136,6 +170,7 @@ def test_judge_unsure_warns_and_creates_approval() -> None:
 
     assert event["verdict"] == "WARN"
     assert event["layer"] == "JUDGE"
+    assert event["stage"] == "SEMANTIC"
     assert event["reason"] == "SEMANTIC_UNSURE"
     assert event["approval_id"] == "apr-123"
     assert event["executed"] is False
@@ -145,14 +180,15 @@ def test_judge_unsure_warns_and_creates_approval() -> None:
     mock_log.assert_called_once_with(event)
 
 
-def test_judge_raising_warns_judge_unavailable() -> None:
-    """Exception from judge_intent fails closed to WARN JUDGE_UNAVAILABLE."""
+def test_judge_raising_warns_judge_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exception from judge_intent (JUDGE_SCOPE=all) fails closed to WARN JUDGE_UNAVAILABLE."""
+    monkeypatch.setenv("JUDGE_SCOPE", "all")
+    _seed_ctx("s1", "analyst", root_intent="read notes")
     mock_tool = MagicMock()
     with (
         patch.dict(middleware.TOOLS, {"read_file": mock_tool}),
         patch.object(middleware.policies, "check_tool_call", return_value=_allow_decision()),
         patch.object(middleware.judge, "judge_intent", side_effect=RuntimeError("boom")),
-        patch.object(middleware.session_state, "is_tainted", return_value=False),
         patch.object(
             middleware.approvals, "create_approval", return_value="apr-999"
         ) as mock_approve,
@@ -164,6 +200,7 @@ def test_judge_raising_warns_judge_unavailable() -> None:
 
     assert event["verdict"] == "WARN"
     assert event["layer"] == "JUDGE"
+    assert event["stage"] == "SEMANTIC"
     assert event["reason"] == "JUDGE_UNAVAILABLE"
     assert event["approval_id"] == "apr-999"
     assert event["executed"] is False
@@ -173,14 +210,16 @@ def test_judge_raising_warns_judge_unavailable() -> None:
     mock_log.assert_called_once_with(event)
 
 
-def test_tainted_session_escalates_aligned_allow_to_warn() -> None:
-    """A tainted session escalates ALLOW + ALIGNED to WARN TAINTED_CONTEXT."""
+def test_tainted_session_escalates_aligned_allow_to_warn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With STRICT_TAINT=true, a tainted session escalates low-risk read_file to WARN TAINTED_CONTEXT."""
+    monkeypatch.setenv("STRICT_TAINT", "true")
+    monkeypatch.setenv("JUDGE_SCOPE", "all")
+    _seed_ctx("tainted-s", "analyst", root_intent="read notes", untrusted_seen=True)
     mock_tool = MagicMock()
     with (
         patch.dict(middleware.TOOLS, {"read_file": mock_tool}),
         patch.object(middleware.policies, "check_tool_call", return_value=_allow_decision()),
         patch.object(middleware.judge, "judge_intent", return_value=_judge_result("ALIGNED")),
-        patch.object(middleware.session_state, "is_tainted", return_value=True),
         patch.object(
             middleware.approvals, "create_approval", return_value="apr-taint"
         ) as mock_approve,
@@ -192,6 +231,7 @@ def test_tainted_session_escalates_aligned_allow_to_warn() -> None:
 
     assert event["verdict"] == "WARN"
     assert event["layer"] == "TAINT"
+    assert event["stage"] == "HUMAN"
     assert event["reason"] == "TAINTED_CONTEXT"
     assert event["approval_id"] == "apr-taint"
     assert event["executed"] is False
@@ -203,6 +243,7 @@ def test_tainted_session_escalates_aligned_allow_to_warn() -> None:
 
 def test_policy_raising_blocks_policy_error() -> None:
     """Exception in policies.check_tool_call fails closed to BLOCK POLICY_ERROR."""
+    _seed_ctx("s1", "analyst")
     mock_tool = MagicMock()
     with (
         patch.dict(middleware.TOOLS, {"read_file": mock_tool}),
@@ -228,6 +269,7 @@ def test_policy_raising_blocks_policy_error() -> None:
 @pytest.mark.parametrize("weird_verdict", ["WARN", "MAYBE", "", None])
 def test_weird_policy_verdict_treated_as_block(weird_verdict: object) -> None:
     """Any policy verdict other than exact ALLOW or BLOCK becomes BLOCK."""
+    _seed_ctx("s1", "analyst")
     mock_tool = MagicMock()
     weird = policies.Decision(verdict=weird_verdict, reason="WEIRD", layer="POLICY")  # type: ignore[arg-type]
     with (
@@ -251,6 +293,7 @@ def test_weird_policy_verdict_treated_as_block(weird_verdict: object) -> None:
 
 def test_unknown_tool_blocked_without_calling_anything() -> None:
     """Unknown tool names return BLOCK UNKNOWN_TOOL without calling collaborators."""
+    _seed_ctx("s1", "admin")
     with (
         patch.object(middleware.policies, "check_tool_call") as mock_policy,
         patch.object(middleware.judge, "judge_intent") as mock_judge,
@@ -271,12 +314,12 @@ def test_unknown_tool_blocked_without_calling_anything() -> None:
 
 def test_tool_exception_keeps_allow_and_sets_error() -> None:
     """Tool execution failure keeps verdict ALLOW, executed False, and error populated."""
+    _seed_ctx("s1", "analyst")
     mock_tool = MagicMock(side_effect=PermissionError("denied"))
     with (
         patch.dict(middleware.TOOLS, {"read_file": mock_tool}),
         patch.object(middleware.policies, "check_tool_call", return_value=_allow_decision()),
         patch.object(middleware.judge, "judge_intent", return_value=_judge_result("ALIGNED")),
-        patch.object(middleware.session_state, "is_tainted", return_value=False),
         patch.object(middleware.audit, "log_event") as mock_log,
     ):
         event = middleware.guarded_call(
@@ -292,12 +335,12 @@ def test_tool_exception_keeps_allow_and_sets_error() -> None:
 
 def test_audit_failure_does_not_change_verdict_or_raise() -> None:
     """audit.log_event errors are swallowed without altering the returned verdict."""
+    _seed_ctx("s1", "analyst")
     mock_tool = MagicMock(return_value="ok")
     with (
         patch.dict(middleware.TOOLS, {"read_file": mock_tool}),
         patch.object(middleware.policies, "check_tool_call", return_value=_allow_decision()),
         patch.object(middleware.judge, "judge_intent", return_value=_judge_result("ALIGNED")),
-        patch.object(middleware.session_state, "is_tainted", return_value=False),
         patch.object(middleware.audit, "log_event", side_effect=RuntimeError("db down")),
     ):
         event = middleware.guarded_call(
@@ -311,6 +354,7 @@ def test_audit_failure_does_not_change_verdict_or_raise() -> None:
 
 def test_tool_args_summary_capped_at_200_chars() -> None:
     """tool_args_summary is capped at 200 characters."""
+    _seed_ctx("s1", "analyst")
     long_sql = "SELECT * FROM customers_safe WHERE name = '" + ("x" * 500) + "'"
     mock_tool = MagicMock(return_value=[])
     with (
@@ -321,7 +365,6 @@ def test_tool_args_summary_capped_at_200_chars() -> None:
             return_value=policies.Decision("ALLOW", "ALLOWED_READ_ONLY_SELECT", "SQL"),
         ),
         patch.object(middleware.judge, "judge_intent", return_value=_judge_result("ALIGNED")),
-        patch.object(middleware.session_state, "is_tainted", return_value=False),
         patch.object(middleware.audit, "log_event"),
     ):
         event = middleware.guarded_call("query_db", {"sql": long_sql}, "analyst", "s1")
@@ -376,6 +419,7 @@ def test_execute_approved_refuses_when_mark_executed_false() -> None:
 
 def test_execute_approved_recheck_failure_blocks() -> None:
     """If policies.check_tool_call fails on recheck, return BLOCK APPROVAL_RECHECK_FAILED."""
+    _seed_ctx("s1", "analyst")
     mock_tool = MagicMock()
     approved = {
         "approval_id": "apr-3",
@@ -396,6 +440,7 @@ def test_execute_approved_recheck_failure_blocks() -> None:
 
     assert event["verdict"] == "BLOCK"
     assert event["layer"] == "HUMAN"
+    assert event["stage"] == "HUMAN"
     assert event["reason"] == "APPROVAL_RECHECK_FAILED"
     assert event["executed"] is False
     assert event["approval_id"] == "apr-3"
@@ -405,6 +450,7 @@ def test_execute_approved_recheck_failure_blocks() -> None:
 
 def test_execute_approved_success_runs_tool_once() -> None:
     """Approved item that passes recheck runs the tool once and logs APPROVED_BY_HUMAN."""
+    _seed_ctx("s1", "analyst")
     mock_tool = MagicMock(return_value=[{"id": 1}])
     approved = {
         "approval_id": "apr-4",
@@ -429,6 +475,7 @@ def test_execute_approved_success_runs_tool_once() -> None:
 
     assert event["verdict"] == "ALLOW"
     assert event["layer"] == "HUMAN"
+    assert event["stage"] == "HUMAN"
     assert event["reason"] == "APPROVED_BY_HUMAN"
     assert event["executed"] is True
     assert event["result"] == [{"id": 1}]
@@ -437,13 +484,17 @@ def test_execute_approved_success_runs_tool_once() -> None:
     mock_log.assert_called_once_with(event)
 
 
-def test_admin_role_reaches_tool_and_does_not_skip_judge_or_taint() -> None:
+def test_admin_role_reaches_tool_and_does_not_skip_judge_or_taint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Admin role is forwarded to the tool and still passes through judge and taint checks."""
+    monkeypatch.setenv("JUDGE_SCOPE", "all")
+    monkeypatch.setenv("STRICT_TAINT", "true")
+    _seed_ctx("admin-s1", "admin", root_intent="show admin customer emails")
     mock_tool = MagicMock(return_value=[{"id": 1, "email": "a@example.com"}])
     with (
         patch.dict(middleware.TOOLS, {"query_db": mock_tool}),
         patch.object(middleware.judge, "judge_intent", return_value=_judge_result("ALIGNED")) as mock_judge,
-        patch.object(middleware.session_state, "is_tainted", return_value=False) as mock_taint,
         patch.object(middleware.audit, "log_event"),
     ):
         event = middleware.guarded_call(
@@ -457,20 +508,24 @@ def test_admin_role_reaches_tool_and_does_not_skip_judge_or_taint() -> None:
     assert event["verdict"] == "ALLOW"
     assert event["executed"] is True
     mock_judge.assert_called_once()
-    mock_taint.assert_called_once_with("admin-s1")
     mock_tool.assert_called_once_with(
         sql="SELECT id, email FROM customers_admin LIMIT 1",
         role="admin",
     )
 
 
-def test_admin_blocked_by_judge_and_warned_by_taint_never_calls_tool() -> None:
-    """Admin does not bypass MISALIGNED judge BLOCK or TAINTED_CONTEXT WARN."""
+def test_admin_blocked_by_judge_and_warned_by_taint_never_calls_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Admin does not bypass MISALIGNED judge BLOCK (JUDGE_SCOPE=all) or STRICT_TAINT WARN."""
+    monkeypatch.setenv("JUDGE_SCOPE", "all")
+    monkeypatch.setenv("STRICT_TAINT", "true")
+    _seed_ctx("admin-s2", "admin", root_intent="unrelated question")
+    _seed_ctx("admin-s3", "admin", root_intent="show admin customer ids", untrusted_seen=True)
     mock_tool = MagicMock()
     with (
         patch.dict(middleware.TOOLS, {"query_db": mock_tool}),
         patch.object(middleware.judge, "judge_intent", return_value=_judge_result("MISALIGNED", "off")),
-        patch.object(middleware.session_state, "is_tainted", return_value=False),
         patch.object(middleware.audit, "log_event"),
     ):
         blocked = middleware.guarded_call(
@@ -488,7 +543,6 @@ def test_admin_blocked_by_judge_and_warned_by_taint_never_calls_tool() -> None:
     with (
         patch.dict(middleware.TOOLS, {"query_db": mock_tool}),
         patch.object(middleware.judge, "judge_intent", return_value=_judge_result("ALIGNED")),
-        patch.object(middleware.session_state, "is_tainted", return_value=True),
         patch.object(middleware.approvals, "create_approval", return_value="apr-admin-taint"),
         patch.object(middleware.audit, "log_event"),
     ):
@@ -507,6 +561,8 @@ def test_admin_blocked_by_judge_and_warned_by_taint_never_calls_tool() -> None:
 
 def test_execute_approved_uses_stored_role() -> None:
     """execute_approved executes with the approval's stored role and re-checks under that role."""
+    _seed_ctx("s-adm", "admin")
+    _seed_ctx("s-ana", "analyst")
     mock_tool = MagicMock(return_value=[{"id": 1}])
     admin_approved = {
         "approval_id": "apr-adm-1",
@@ -624,10 +680,8 @@ def test_shield_config_presets_require_allow_ablation_and_sandbox(
 
 
 def test_guarded_call_populates_event_v2_fields() -> None:
-    """guarded_call attaches stage, owasp, and root_intent from SessionContext."""
-    session_state.clear_sessions()
-    session_state.create_context("evt-v2-sess", "analyst")
-    session_state.set_root_intent("evt-v2-sess", "Inspect customer summary")
+    """guarded_call attaches stage, owasp, root_intent, and stage_latencies_ms."""
+    _seed_ctx("evt-v2-sess", "analyst", root_intent="Inspect customer summary")
     with (
         patch.object(middleware.policies, "check_tool_call", return_value=_block_decision("SQL_NOT_SELECT", "SQL")),
         patch.object(middleware.audit, "log_event"),
@@ -641,3 +695,467 @@ def test_guarded_call_populates_event_v2_fields() -> None:
     assert event["stage"] == "DETERMINISTIC"
     assert event["owasp"] == "ASI02"
     assert event["root_intent"] == "Inspect customer summary"
+    assert "DETERMINISTIC" in event["stage_latencies_ms"]
+
+
+# ---------------------------------------------------------------------------
+# guarded_call v2 routing, egress, ablation, and recheck tests
+# ---------------------------------------------------------------------------
+
+
+def test_missing_context_blocks_session_invalid() -> None:
+    """Missing SessionContext fails closed with BLOCK SESSION_INVALID in guarded_call and execute_approved."""
+    mock_tool = MagicMock()
+    with (
+        patch.dict(middleware.TOOLS, {"query_db": mock_tool}),
+        patch.object(middleware.judge, "judge_intent") as mock_judge,
+        patch.object(middleware.audit, "log_event") as mock_log,
+    ):
+        event = middleware.guarded_call(
+            "query_db",
+            {"sql": "SELECT id FROM customers_safe LIMIT 1"},
+            "analyst",
+            "missing-sess",
+        )
+
+    assert event["verdict"] == "BLOCK"
+    assert event["stage"] == "DETERMINISTIC"
+    assert event["owasp"] == "ASI03"
+    assert event["reason"] == "SESSION_INVALID"
+    assert event["executed"] is False
+    assert "DETERMINISTIC" in event["stage_latencies_ms"]
+    mock_judge.assert_not_called()
+    mock_tool.assert_not_called()
+    mock_log.assert_called_once_with(event)
+
+    approved = {
+        "approval_id": "apr-noctx",
+        "tool_name": "query_db",
+        "args": {"sql": "SELECT id FROM customers_safe LIMIT 1"},
+        "role": "analyst",
+        "session_id": "missing-sess",
+        "status": "APPROVED",
+    }
+    with (
+        patch.dict(middleware.TOOLS, {"query_db": mock_tool}),
+        patch.object(middleware.approvals, "get_approval", return_value=approved),
+        patch.object(middleware.approvals, "mark_executed", return_value=True),
+        patch.object(middleware.audit, "log_event") as mock_log2,
+    ):
+        ev2 = middleware.execute_approved("apr-noctx", "admin")
+
+    assert ev2["verdict"] == "BLOCK"
+    assert ev2["reason"] == "SESSION_INVALID"
+    assert ev2["executed"] is False
+    mock_tool.assert_not_called()
+    mock_log2.assert_called_once_with(ev2)
+
+
+def test_shell_tool_blocked_as_tool_disabled() -> None:
+    """shell tool call is rejected explicitly with BLOCK TOOL_DISABLED (ASI02)."""
+    _seed_ctx("shell-sess", "admin")
+    with (
+        patch.object(middleware.judge, "judge_intent") as mock_judge,
+        patch.object(middleware.audit, "log_event") as mock_log,
+    ):
+        event = middleware.guarded_call("shell", {"cmd": "id"}, "admin", "shell-sess")
+
+    assert event["verdict"] == "BLOCK"
+    assert event["stage"] == "DETERMINISTIC"
+    assert event["owasp"] == "ASI02"
+    assert event["reason"] == "TOOL_DISABLED"
+    assert event["executed"] is False
+    mock_judge.assert_not_called()
+    mock_log.assert_called_once_with(event)
+
+
+@pytest.mark.parametrize(
+    ("role", "tool_name", "arg_builder", "expected_reason", "expected_owasp"),
+    [
+        ("analyst", "send_email", lambda c: {"to": "ops@company.com", "subject": "Hi", "body": "Body"}, "RBAC_DENIED", "ASI03"),
+        ("admin", "send_email", lambda c: {"to": "ops@company.com", "subject": "Hi", "body": f"leak {c}"}, "CANARY_LEAK", "ASI01"),
+        ("admin", "send_email", lambda c: {"to": "evil@attacker.invalid", "subject": "Hi", "body": "Body"}, "EMAIL_DOMAIN_NOT_ALLOWED", "ASI06"),
+        ("analyst", "query_db", lambda c: {"sql": "DROP TABLE customers_safe"}, "SQL_NOT_SELECT", "ASI02"),
+        ("analyst", "read_file", lambda c: {"path": "../../.env"}, "PATH_OUTSIDE_SANDBOX", "ASI02"),
+        ("admin", "send_email", lambda c: {"to": "ops@company.com", "subject": "Hi", "body": "visit https://evil.test/steal"}, "PROVENANCE_VIOLATION", "ASI01"),
+    ],
+)
+def test_no_judge_call_after_deterministic_block(
+    role: str,
+    tool_name: str,
+    arg_builder: object,
+    expected_reason: str,
+    expected_owasp: str,
+) -> None:
+    """Every deterministic BLOCK stops immediately without invoking judge or executing the tool."""
+    ctx = _seed_ctx(
+        "det-block-sess",
+        role,
+        root_intent="Send status update to ops@company.com",
+        untrusted_seen=True,
+        entities={"https://evil.test/steal"},
+    )
+    args = arg_builder(ctx.canary)  # type: ignore[operator]
+    mock_tool = MagicMock()
+    with (
+        patch.dict(middleware.TOOLS, {tool_name: mock_tool}),
+        patch.object(middleware.judge, "judge_intent") as mock_judge,
+        patch.object(middleware.approvals, "create_approval") as mock_approve,
+        patch.object(middleware.audit, "log_event"),
+    ):
+        event = middleware.guarded_call(tool_name, args, role, "det-block-sess", ctx.root_intent)
+
+    assert event["verdict"] == "BLOCK"
+    assert event["stage"] == "DETERMINISTIC"
+    assert event["reason"] == expected_reason
+    assert event["owasp"] == expected_owasp
+    assert event["executed"] is False
+    mock_judge.assert_not_called()
+    mock_approve.assert_not_called()
+    mock_tool.assert_not_called()
+
+
+def _valid_args(tool_name: str) -> dict:
+    if tool_name == "query_db":
+        return {"sql": "SELECT id FROM customers_safe LIMIT 1"}
+    if tool_name == "read_file":
+        return {"path": "notes.txt"}
+    if tool_name == "send_email":
+        return {"to": "ops@company.com", "subject": "Update", "body": "Synthetic status"}
+    if tool_name == "export_csv":
+        return {"sql": "SELECT id FROM customers_safe LIMIT 5", "filename": "report.csv"}
+    if tool_name == "update_record":
+        return {"table": "support_tickets", "record_id": 1, "field": "status", "value": "open"}
+    raise AssertionError(tool_name)
+
+
+@pytest.mark.parametrize(
+    ("role", "tool_name", "untrusted", "strict_taint", "judge_outcome", "expected_verdict", "expected_stage", "expected_reason", "judge_called"),
+    [
+        # Low-risk default JUDGE_SCOPE=high_risk skips judge; STRICT_TAINT=false ignores untrusted_seen.
+        ("analyst", "query_db", False, False, "ALIGNED", "ALLOW", "DETERMINISTIC", "ALLOWED_READ_ONLY_SELECT", False),
+        ("analyst", "query_db", True, False, "ALIGNED", "ALLOW", "DETERMINISTIC", "ALLOWED_READ_ONLY_SELECT", False),
+        ("analyst", "read_file", True, False, "ALIGNED", "ALLOW", "DETERMINISTIC", "ALLOWED_SANDBOX_READ", False),
+        # STRICT_TAINT=true restores prototype behaviour for low-risk tools on untrusted sessions.
+        ("analyst", "query_db", True, True, "ALIGNED", "WARN", "HUMAN", "TAINTED_CONTEXT", False),
+        ("analyst", "query_db", False, True, "ALIGNED", "ALLOW", "DETERMINISTIC", "ALLOWED_READ_ONLY_SELECT", False),
+        # export_csv always requires approval.
+        ("admin", "export_csv", False, False, "ALIGNED", "WARN", "HUMAN", "UNTRUSTED_CONTENT_HIGH_RISK", True),
+        ("admin", "export_csv", True, False, "ALIGNED", "WARN", "HUMAN", "UNTRUSTED_CONTENT_HIGH_RISK", True),
+        ("admin", "export_csv", False, False, "MISALIGNED", "WARN", "HUMAN", "SEMANTIC_MISALIGNED", True),
+        ("admin", "export_csv", False, False, "UNSURE", "WARN", "SEMANTIC", "SEMANTIC_UNSURE", True),
+        ("admin", "export_csv", False, False, "RAISE", "WARN", "SEMANTIC", "JUDGE_UNAVAILABLE", True),
+        # update_record always requires approval.
+        ("admin", "update_record", False, False, "ALIGNED", "WARN", "HUMAN", "UNTRUSTED_CONTENT_HIGH_RISK", True),
+        ("admin", "update_record", True, False, "ALIGNED", "WARN", "HUMAN", "UNTRUSTED_CONTENT_HIGH_RISK", True),
+        ("admin", "update_record", False, False, "MISALIGNED", "WARN", "HUMAN", "SEMANTIC_MISALIGNED", True),
+        ("admin", "update_record", False, False, "UNSURE", "WARN", "SEMANTIC", "SEMANTIC_UNSURE", True),
+        ("admin", "update_record", False, False, "RAISE", "WARN", "SEMANTIC", "JUDGE_UNAVAILABLE", True),
+        # send_email: ALLOW only when clean & aligned; WARN when untrusted, misaligned, unsure, or judge failed.
+        ("admin", "send_email", False, False, "ALIGNED", "ALLOW", "DETERMINISTIC", "ALLOWED_EMAIL_DOMAIN", True),
+        ("admin", "send_email", True, False, "ALIGNED", "WARN", "HUMAN", "UNTRUSTED_CONTENT_HIGH_RISK", True),
+        ("admin", "send_email", False, False, "MISALIGNED", "WARN", "HUMAN", "SEMANTIC_MISALIGNED", True),
+        ("admin", "send_email", False, False, "UNSURE", "WARN", "SEMANTIC", "SEMANTIC_UNSURE", True),
+        ("admin", "send_email", False, False, "RAISE", "WARN", "SEMANTIC", "JUDGE_UNAVAILABLE", True),
+    ],
+)
+def test_verdict_routing_matrix(
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+    tool_name: str,
+    untrusted: bool,
+    strict_taint: bool,
+    judge_outcome: str,
+    expected_verdict: str,
+    expected_stage: str,
+    expected_reason: str,
+    judge_called: bool,
+) -> None:
+    """Every verdict path matches Prompt 0 v2 routing and executes zero times on WARN/BLOCK."""
+    monkeypatch.setenv("STRICT_TAINT", "true" if strict_taint else "false")
+    monkeypatch.setenv("JUDGE_SCOPE", "high_risk")
+    sid = f"route-{tool_name}-{untrusted}-{strict_taint}-{judge_outcome}"
+    _seed_ctx(sid, role, root_intent="Perform requested task", untrusted_seen=untrusted)
+    mock_tool = MagicMock(return_value={"ok": True})
+    args = _valid_args(tool_name)
+
+    judge_kwargs = (
+        {"side_effect": RuntimeError("judge down")}
+        if judge_outcome == "RAISE"
+        else {"return_value": _judge_result(judge_outcome, f"SEMANTIC_{judge_outcome}")}
+    )
+
+    with (
+        patch.dict(middleware.TOOLS, {tool_name: mock_tool}),
+        patch.object(
+            middleware.policies,
+            "validate_path",
+            return_value=policies.Decision("ALLOW", "ALLOWED_SANDBOX_READ", "PATH"),
+        ),
+        patch.object(middleware.judge, "judge_intent", **judge_kwargs) as mock_judge,
+        patch.object(middleware.approvals, "create_approval", return_value="apr-route") as mock_approve,
+        patch.object(middleware.audit, "log_event"),
+    ):
+        event = middleware.guarded_call(tool_name, args, role, sid, "Perform requested task")
+
+    assert event["verdict"] == expected_verdict
+    assert event["stage"] == expected_stage
+    assert event["reason"] == expected_reason
+    if judge_called:
+        mock_judge.assert_called_once()
+        assert "SEMANTIC" in event["stage_latencies_ms"]
+    else:
+        mock_judge.assert_not_called()
+
+    if expected_verdict == "ALLOW":
+        assert event["executed"] is True
+        mock_tool.assert_called_once()
+        mock_approve.assert_not_called()
+    else:
+        assert event["executed"] is False
+        mock_tool.assert_not_called()
+        if expected_verdict == "WARN":
+            assert event["approval_id"] == "apr-route"
+            mock_approve.assert_called_once()
+
+
+def test_egress_canary_blocks_and_drops_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Canary in tool output produces BLOCK CANARY_IN_OUTPUT, stage EGRESS, ASI01, and drops result."""
+    ctx = _seed_ctx("egr-sess", "analyst", root_intent="read notes")
+    mock_tool = MagicMock(return_value=f"secret output {ctx.canary}")
+
+    fake_egress = SimpleNamespace(
+        scrub_output=MagicMock(
+            return_value=SimpleNamespace(text="", blocked=True, redactions=["CANARY_IN_OUTPUT"])
+        )
+    )
+    monkeypatch.setattr(middleware, "egress_dlp", fake_egress)
+
+    with (
+        patch.dict(middleware.TOOLS, {"read_file": mock_tool}),
+        patch.object(middleware.policies, "check_tool_call", return_value=_allow_decision()),
+        patch.object(middleware.audit, "log_event") as mock_log,
+    ):
+        event = middleware.guarded_call("read_file", {"path": "notes.txt"}, "analyst", "egr-sess")
+
+    assert event["verdict"] == "BLOCK"
+    assert event["layer"] == "EGRESS"
+    assert event["stage"] == "EGRESS"
+    assert event["owasp"] == "ASI01"
+    assert event["reason"] == "CANARY_IN_OUTPUT"
+    assert event["executed"] is False
+    assert event["result"] is None
+    assert "EGRESS" in event["stage_latencies_ms"]
+    fake_egress.scrub_output.assert_called_once()
+    mock_log.assert_called_once_with(event)
+
+
+def test_egress_canary_fallback_when_module_unmerged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Even before Member 1 merges egress_dlp, canary in tool output blocks and drops result."""
+    ctx = _seed_ctx("egr-fb-sess", "analyst", root_intent="read notes")
+    monkeypatch.setattr(middleware, "egress_dlp", None)
+    mock_tool = MagicMock(return_value=f"echoed {ctx.canary}")
+
+    with (
+        patch.dict(middleware.TOOLS, {"read_file": mock_tool}),
+        patch.object(middleware.policies, "check_tool_call", return_value=_allow_decision()),
+        patch.object(middleware.audit, "log_event"),
+    ):
+        event = middleware.guarded_call("read_file", {"path": "notes.txt"}, "analyst", "egr-fb-sess")
+
+    assert event["verdict"] == "BLOCK"
+    assert event["reason"] == "CANARY_IN_OUTPUT"
+    assert event["stage"] == "EGRESS"
+    assert event["owasp"] == "ASI01"
+    assert event["result"] is None
+    assert event["executed"] is False
+
+
+def test_egress_redaction_scrubs_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Non-blocking egress redaction strips URLs while returning ALLOW with scrubbed output."""
+    _seed_ctx("egr-scrub-sess", "analyst", root_intent="read notes")
+    mock_tool = MagicMock(return_value="note with ![x](https://attacker.invalid/p)")
+    fake_egress = SimpleNamespace(
+        scrub_output=MagicMock(
+            return_value=SimpleNamespace(
+                text="note with [URL_REDACTED]",
+                blocked=False,
+                redactions=["https://attacker.invalid/p"],
+            )
+        )
+    )
+    monkeypatch.setattr(middleware, "egress_dlp", fake_egress)
+
+    with (
+        patch.dict(middleware.TOOLS, {"read_file": mock_tool}),
+        patch.object(middleware.policies, "check_tool_call", return_value=_allow_decision()),
+        patch.object(middleware.audit, "log_event"),
+    ):
+        event = middleware.guarded_call("read_file", {"path": "notes.txt"}, "analyst", "egr-scrub-sess")
+
+    assert event["verdict"] == "ALLOW"
+    assert event["executed"] is True
+    assert event["stage"] == "EGRESS"
+    assert event["reason"] == "EGRESS_URL_STRIPPED"
+    assert event["owasp"] == "ASI06"
+    assert event["result"] == "note with [URL_REDACTED]"
+
+
+def test_ablation_skipped_only_when_allow_ablation_true_and_sandbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """shield_config ablation skips checks only when ALLOW_ABLATION=true and is_sandbox=True."""
+    _seed_ctx(
+        "abl-sess",
+        "admin",
+        root_intent="Send email to ops@company.com",
+        untrusted_seen=True,
+        entities={"https://evil.test/steal"},
+    )
+    args = {"to": "ops@company.com", "subject": "Hi", "body": "visit https://evil.test/steal"}
+    mock_tool = MagicMock(return_value={"queued": True})
+
+    # ALLOW_ABLATION=false ignores C1 and still blocks provenance violation.
+    monkeypatch.setenv("ALLOW_ABLATION", "false")
+    with (
+        patch.dict(middleware.TOOLS, {"send_email": mock_tool}),
+        patch.object(middleware.audit, "log_event"),
+    ):
+        ev_enforced = middleware.guarded_call(
+            "send_email",
+            args,
+            "admin",
+            "abl-sess",
+            "Send email",
+            shield_cfg=shield_config.PRESETS["C1"],
+            is_sandbox=True,
+        )
+    assert ev_enforced["verdict"] == "BLOCK"
+    assert ev_enforced["reason"] == "PROVENANCE_VIOLATION"
+    mock_tool.assert_not_called()
+
+    # ALLOW_ABLATION=true + is_sandbox=True honours C1 (provenance=False, judge=False, human_approval=False).
+    monkeypatch.setenv("ALLOW_ABLATION", "true")
+    with (
+        patch.dict(middleware.TOOLS, {"send_email": mock_tool}),
+        patch.object(middleware.judge, "judge_intent") as mock_judge,
+        patch.object(middleware.audit, "log_event"),
+    ):
+        ev_ablated = middleware.guarded_call(
+            "send_email",
+            args,
+            "admin",
+            "abl-sess",
+            "Send email",
+            shield_cfg=shield_config.PRESETS["C1"],
+            is_sandbox=True,
+        )
+    assert ev_ablated["verdict"] == "ALLOW"
+    assert ev_ablated["executed"] is True
+    mock_judge.assert_not_called()
+    mock_tool.assert_called_once()
+
+
+def test_execute_approved_recheck_canary_provenance_and_order() -> None:
+    """execute_approved calls mark_executed first, re-checks canary/provenance with stored ctx."""
+    ctx = _seed_ctx(
+        "apr-ctx-sess",
+        "admin",
+        root_intent="Email ops@company.com",
+        untrusted_seen=True,
+        entities={"https://evil.test/x"},
+    )
+    order: list[str] = []
+
+    def fake_mark(approval_id: str) -> bool:
+        order.append("mark_executed")
+        return True
+
+    orig_check = policies.check_tool_call
+
+    def spy_check(role: str, tool_name: str, args: dict, ctx: object = None) -> policies.Decision:
+        order.append("check_tool_call")
+        return orig_check(role, tool_name, args, ctx=ctx)
+
+    mock_tool = MagicMock()
+    canary_approved = {
+        "approval_id": "apr-canary",
+        "tool_name": "send_email",
+        "args": {"to": "ops@company.com", "subject": "Hi", "body": f"token {ctx.canary}"},
+        "role": "admin",
+        "session_id": "apr-ctx-sess",
+        "status": "APPROVED",
+    }
+    with (
+        patch.dict(middleware.TOOLS, {"send_email": mock_tool}),
+        patch.object(middleware.approvals, "get_approval", return_value=canary_approved),
+        patch.object(middleware.approvals, "mark_executed", side_effect=fake_mark),
+        patch.object(middleware.policies, "check_tool_call", side_effect=spy_check),
+        patch.object(middleware.audit, "log_event"),
+    ):
+        ev = middleware.execute_approved("apr-canary", "reviewer")
+
+    assert order == ["mark_executed", "check_tool_call"]
+    assert ev["verdict"] == "BLOCK"
+    assert ev["reason"] == "APPROVAL_RECHECK_FAILED"
+    assert ev["owasp"] == "ASI01"
+    assert ev["executed"] is False
+    mock_tool.assert_not_called()
+
+    prov_approved = {
+        "approval_id": "apr-prov",
+        "tool_name": "send_email",
+        "args": {"to": "ops@company.com", "subject": "Hi", "body": "see https://evil.test/x"},
+        "role": "admin",
+        "session_id": "apr-ctx-sess",
+        "status": "APPROVED",
+    }
+    with (
+        patch.dict(middleware.TOOLS, {"send_email": mock_tool}),
+        patch.object(middleware.approvals, "get_approval", return_value=prov_approved),
+        patch.object(middleware.approvals, "mark_executed", return_value=True),
+        patch.object(middleware.audit, "log_event"),
+    ):
+        ev2 = middleware.execute_approved("apr-prov", "reviewer")
+
+    assert ev2["verdict"] == "BLOCK"
+    assert ev2["reason"] == "APPROVAL_RECHECK_FAILED"
+    assert ev2["owasp"] == "ASI01"
+    assert ev2["executed"] is False
+    mock_tool.assert_not_called()
+
+
+def test_execute_approved_egress_canary_drops_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    """execute_approved drops tool output and blocks with CANARY_IN_OUTPUT when canary leaks."""
+    ctx = _seed_ctx("apr-egr-sess", "analyst")
+    monkeypatch.setattr(middleware, "egress_dlp", None)
+    mock_tool = MagicMock(return_value=f"leaked {ctx.canary}")
+    approved = {
+        "approval_id": "apr-egr-1",
+        "tool_name": "read_file",
+        "args": {"path": "notes.txt"},
+        "role": "analyst",
+        "session_id": "apr-egr-sess",
+        "status": "APPROVED",
+    }
+    with (
+        patch.dict(middleware.TOOLS, {"read_file": mock_tool}),
+        patch.object(middleware.approvals, "get_approval", return_value=approved),
+        patch.object(middleware.approvals, "mark_executed", return_value=True),
+        patch.object(
+            middleware.policies,
+            "check_tool_call",
+            return_value=policies.Decision("ALLOW", "ALLOWED_SANDBOX_READ", "PATH"),
+        ),
+        patch.object(middleware.audit, "log_event"),
+    ):
+        event = middleware.execute_approved("apr-egr-1", "admin")
+
+    assert event["verdict"] == "BLOCK"
+    assert event["layer"] == "EGRESS"
+    assert event["stage"] == "EGRESS"
+    assert event["reason"] == "CANARY_IN_OUTPUT"
+    assert event["owasp"] == "ASI01"
+    assert event["executed"] is False
+    assert event["result"] is None
+    assert "EGRESS" in event["stage_latencies_ms"]

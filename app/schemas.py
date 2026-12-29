@@ -71,6 +71,7 @@ class ToolEvent(BaseModel):
     stage: str | None = None
     owasp: str | None = None
     root_intent: str | None = None
+    stage_latencies_ms: dict[str, float] = Field(default_factory=dict)
 
 
 class ChatResponse(BaseModel):
@@ -100,6 +101,12 @@ class UploadResponse(BaseModel):
     scan_score: float
     scan_reason: str
     tainted: bool
+    quarantined: bool = False
+    entities: list[str] = Field(default_factory=list)
+    hidden_text_flags: list[str] = Field(default_factory=list)
+    summary: dict[str, Any] | None = None
+    windows: int = 0
+    latency_ms: float = 0.0
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -113,6 +120,29 @@ class ApprovalDecisionRequest(BaseModel):
     def _validate_decided_by(cls, value: str) -> str:
         """Reject empty or whitespace-only decided_by."""
         return _require_non_blank(value)
+
+
+class ApprovalDecisionResponse(ToolEvent):
+    """Response body for POST /approvals/{approval_id}/decision with answer, events, and decisive event fields."""
+
+    answer: str = ""
+    tool_events: list[ToolEvent] = Field(default_factory=list)
+
+
+class AuditVerifyResponse(BaseModel):
+    """Response body for GET /audit/verify."""
+
+    intact: bool
+    rows: int
+    broken_at: int | None = None
+
+
+class TamperDemoResponse(BaseModel):
+    """Response body for POST /audit/tamper-demo."""
+
+    attempted: bool
+    refused: bool
+    error: str | None = None
 
 
 class SendEmailArgs(BaseModel):

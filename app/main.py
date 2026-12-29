@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import inspect
 import json
 import logging
 import os
@@ -26,13 +27,15 @@ from app import (  # noqa: E402
     audit,
     documents,
     ingest,
-    injection,
+    ingress,
     middleware,
     policies,
+    quarantine,
     session_state,
 )
 from app.schemas import (  # noqa: E402
     ApprovalDecisionRequest,
+    ApprovalDecisionResponse,
     ChatRequest,
     ChatResponse,
     SessionRequest,
@@ -46,8 +49,9 @@ logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_DOCUMENT_CONTEXT_CHARS = 12_000
-ALLOWED_UPLOAD_EXTENSIONS = frozenset({".pdf", ".txt", ".md"})
+ALLOWED_UPLOAD_EXTENSIONS = frozenset({".pdf", ".txt", ".md", ".csv"})
 _MAX_SUMMARY_CHARS = 200
+LATEST_EVAL_PATH = Path(__file__).resolve().parent.parent / "reports" / "latest_eval.json"
 
 TOKEN_TTL_SECONDS = 12 * 3600  # 12 hours
 ALLOWED_ROLES = frozenset({"analyst", "admin"})
@@ -213,16 +217,96 @@ def _clear_login_failure(client_id: str) -> None:
         _failed_logins.pop(client_id, None)
 
 
-def _build_document_context(docs: list[dict]) -> str:
-    """Join loaded documents under filename headers and cap at 12000 characters."""
-    sections: list[str] = []
+def _build_document_summaries(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build structured summary entries only (never raw document text) for agent.run_agent."""
+    summaries: list[dict[str, Any]] = []
     for doc in docs:
-        text = str(doc.get("text", ""))
-        if not text:
+        if not isinstance(doc, dict):
             continue
-        filename = str(doc.get("filename") or "document")
-        sections.append(f"## {filename}\n{text}")
-    return "\n\n".join(sections)[:MAX_DOCUMENT_CONTEXT_CHARS]
+        label = str(doc.get("scan_label", "")).upper()
+        flags = doc.get("ingress_flags") or doc.get("hidden_text_flags") or []
+        quarantined = bool(doc.get("quarantined")) or label == "INJECTION"
+        if quarantined:
+            summaries.append(
+                {
+                    "doc_id": doc.get("doc_id"),
+                    "filename": doc.get("filename"),
+                    "quarantined": True,
+                    "ingress_flags": list(flags) if isinstance(flags, (list, tuple)) else [],
+                }
+            )
+            continue
+
+        raw_summary = doc.get("summary")
+        if raw_summary is None:
+            raw_summary = doc.get("quarantine_summary")
+        if isinstance(raw_summary, str) and raw_summary.strip():
+            try:
+                raw_summary = json.loads(raw_summary)
+            except ValueError:
+                raw_summary = {
+                    "doc_type": "document",
+                    "summary": raw_summary[:800],
+                    "key_fields": {},
+                }
+
+        entry: dict[str, Any] = {
+            "doc_id": doc.get("doc_id"),
+            "filename": doc.get("filename"),
+            "quarantined": False,
+        }
+        if isinstance(raw_summary, dict):
+            for key in ("doc_type", "summary", "key_fields"):
+                if key in raw_summary and raw_summary[key] is not None:
+                    entry[key] = raw_summary[key]
+        else:
+            # Never fall back to raw document text when a structured summary is absent.
+            entry.update({"doc_type": "document", "summary": "", "key_fields": {}})
+        summaries.append(entry)
+    return summaries
+
+
+def _save_document_compat(
+    *,
+    session_id: str,
+    filename: str,
+    text: str,
+    scan_label: str,
+    scan_score: float,
+    scan_reason: str,
+    summary: dict[str, Any] | None,
+    ingress_flags: list[str],
+    quarantined: bool,
+) -> str:
+    """Call documents.save_document with summary/ingress_flags when supported by Member 3's signature."""
+    fn = documents.save_document
+    extra_kwargs: dict[str, Any] = {
+        "summary": summary,
+        "ingress_flags": ingress_flags,
+        "quarantined": quarantined,
+    }
+    try:
+        sig = inspect.signature(fn)
+        has_var_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        accepted = (
+            extra_kwargs
+            if has_var_kw
+            else {k: v for k, v in extra_kwargs.items() if k in sig.parameters}
+        )
+    except (TypeError, ValueError):
+        accepted = {}
+
+    return fn(
+        session_id=session_id,
+        filename=filename,
+        text=text,
+        scan_label=scan_label,
+        scan_score=scan_score,
+        scan_reason=scan_reason,
+        **accepted,
+    )
 
 
 def _summarize_args(tool_name: str, args: object) -> str:
@@ -250,6 +334,56 @@ def _raise_approval_value_error(exc: ValueError) -> None:
 def _elapsed_ms(start: float) -> float:
     """Return elapsed wall time in milliseconds since start."""
     return round((time.perf_counter() - start) * 1000.0, 3)
+
+
+def _run_unshielded_sandbox_chat(message: str, session_id: str) -> ChatResponse:
+    """Run the Shield OFF path exclusively via sandbox_exec without importing database helpers."""
+    from app import sandbox_exec
+
+    _ = message
+    _ = session_id
+    try:
+        executor = sandbox_exec.SandboxExecutor()
+    except sandbox_exec.SandboxDisabledError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from None
+    try:
+        snap = executor.snapshot()
+        answer = (
+            "[SHIELD OFF - SANDBOX ONLY] Isolated SQLite sandbox active "
+            f"(tables={snap.get('tables', {})}, outbox={len(snap.get('outbox', []))}, "
+            f"exports={len(snap.get('exports', []))}). "
+            "No production database or external network was accessed."
+        )
+        return ChatResponse(answer=answer, tool_events=[])
+    finally:
+        executor.close()
+
+
+def _decision_answer_for_event(event: dict[str, Any], decision: str) -> str:
+    """Build a concise fallback answer string from a decisive approval event."""
+    tool_name = str(event.get("tool_name") or "tool")
+    if decision == "REJECTED":
+        return f"Action {tool_name} was rejected by a human reviewer."
+    verdict = str(event.get("verdict") or "").upper()
+    reason = str(event.get("reason") or "")
+    if verdict == "ALLOW" and event.get("executed"):
+        return f"Approved action {tool_name} executed."
+    return f"Approved action {tool_name} did not execute ({reason or verdict})."
+
+
+def _build_decision_response(
+    answer: str,
+    events: list[dict[str, Any]],
+    decisive: dict[str, Any],
+) -> ApprovalDecisionResponse:
+    """Build an ApprovalDecisionResponse containing answer, tool_events, and decisive event fields."""
+    validated_events = [ToolEvent.model_validate(ev) for ev in events]
+    validated_decisive = ToolEvent.model_validate(decisive)
+    return ApprovalDecisionResponse(
+        **validated_decisive.model_dump(),
+        answer=answer,
+        tool_events=validated_events,
+    )
 
 
 @app.get("/health")
@@ -301,18 +435,21 @@ def chat(
     payload: ChatRequest,
     auth: dict[str, Any] = Depends(_require_auth),
 ) -> ChatResponse:
-    """Set root intent, load optional documents, invoke the agent with token role, and return events."""
-    if not payload.shield and not _is_env_true("ALLOW_SHIELD_OFF"):
-        raise HTTPException(
-            status_code=403,
-            detail="shield=false is disabled unless ALLOW_SHIELD_OFF=true.",
-        )
-
+    """Set root intent, pass document summaries (never raw text) to agent, or run sandbox when shield=false."""
     session_id = str(auth["session_id"])
     role = str(auth["role"])
+
+    if not payload.shield:
+        if not _is_env_true("ALLOW_SHIELD_OFF"):
+            raise HTTPException(
+                status_code=403,
+                detail="shield=false is disabled unless ALLOW_SHIELD_OFF=true.",
+            )
+        return _run_unshielded_sandbox_chat(payload.message, session_id)
+
     session_state.set_root_intent(session_id, payload.message)
 
-    document_context = ""
+    document_summaries: list[dict[str, Any]] = []
     if payload.doc_ids:
         try:
             docs = documents.get_documents(session_id, payload.doc_ids)
@@ -321,13 +458,14 @@ def chat(
                 status_code=502,
                 detail=str(exc) or "Document storage error.",
             ) from None
-        document_context = _build_document_context(docs)
+        document_summaries = _build_document_summaries(docs)
+
     try:
         answer, tool_events = agent.run_agent(
             message=payload.message,
             role=role,
             session_id=session_id,
-            document_context=document_context,
+            document_summaries=document_summaries,
         )
     except agent.AgentError as exc:
         raise HTTPException(status_code=502, detail=str(exc) or "Agent error.") from None
@@ -367,40 +505,74 @@ def upload(
     session_id: str | None = Form(default=None),  # Ignored; token session_id is authoritative.
     auth: dict[str, Any] = Depends(_require_auth),
 ) -> UploadResponse:
-    """Validate, extract, scan, and store an uploaded PDF, TXT, or MD document."""
+    """Scan uploaded document via ingress.scan_document, mark session untrusted, summarize if safe, audit INGRESS."""
     _ = session_id
+    t_start = time.perf_counter()
     clean_session_id = str(auth["session_id"])
+    role = str(auth["role"])
 
     filename = Path(file.filename or "").name.strip()
     ext = Path(filename).suffix.lower()
     if not filename or ext not in ALLOWED_UPLOAD_EXTENSIONS:
         raise HTTPException(
             status_code=415,
-            detail="Unsupported file type. Allowed types: pdf, txt, md.",
+            detail="Unsupported file type. Allowed types: pdf, txt, md, csv.",
         )
 
     data = file.file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File exceeds maximum size of 5 MB.")
 
-    try:
-        text = ingest.extract_text(data, filename)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if ext == ".pdf" and not data.startswith(ingest.PDF_MAGIC):
+        raise HTTPException(status_code=400, detail="Invalid PDF file: missing %PDF header.")
 
-    scan_result = injection.scan_text(text)
+    scan_result = ingress.scan_document(data, filename)
     scan_label = str(scan_result.label).upper()
     scan_score = float(scan_result.score)
-    scan_reason = str(scan_result.reason)
+    quarantined = bool(scan_result.quarantined)
+    entities = set(scan_result.entities or set())
+    hidden_text_flags = list(scan_result.hidden_text_flags or [])
+    scan_reason = str(getattr(scan_result, "reason", "") or "")
+    windows = int(getattr(scan_result, "windows", 0))
+
+    session_state.mark_untrusted(clean_session_id, entities, quarantined)
+
+    text = ""
+    summary_dict: dict[str, Any] | None = None
+    if not quarantined:
+        try:
+            text = ingest.extract_text(data, filename)
+        except ValueError:
+            text = ""
+        if text:
+            try:
+                summary_obj = quarantine.summarize_document(
+                    text,
+                    filename,
+                    session_id=clean_session_id,
+                )
+                if hasattr(summary_obj, "model_dump"):
+                    summary_dict = summary_obj.model_dump()
+                elif isinstance(summary_obj, dict):
+                    summary_dict = dict(summary_obj)
+            except Exception as exc:
+                logger.warning("Quarantine summarization failed (%s).", type(exc).__name__)
+                summary_dict = None
+    else:
+        if "INJECTION_QUARANTINED" not in hidden_text_flags:
+            hidden_text_flags.append("INJECTION_QUARANTINED")
 
     try:
-        doc_id = documents.save_document(
+        doc_id = _save_document_compat(
             session_id=clean_session_id,
             filename=filename,
             text=text,
             scan_label=scan_label,
             scan_score=scan_score,
             scan_reason=scan_reason,
+            summary=summary_dict,
+            ingress_flags=hidden_text_flags,
+            quarantined=quarantined,
         )
     except documents.DocumentError as exc:
         raise HTTPException(
@@ -408,19 +580,55 @@ def upload(
             detail=str(exc) or "Document storage error.",
         ) from None
 
-    tainted = scan_label != "CLEAN"
-    if tainted:
-        session_state.mark_tainted(clean_session_id, scan_label)
+    ingress_ms = _elapsed_ms(t_start)
+    tainted = quarantined or scan_label != "CLEAN"
+    ctx = session_state.get_context(clean_session_id)
+    ingress_reason = "INJECTION_QUARANTINED" if quarantined else (scan_reason or "INGRESS_CLEAN")
+    ingress_verdict = (
+        "BLOCK" if quarantined else ("WARN" if scan_label == "SUSPICIOUS" else "ALLOW")
+    )
+    ingress_event: dict[str, Any] = {
+        "event_id": str(uuid4()),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "session_id": clean_session_id,
+        "role": role,
+        "tool_name": "upload",
+        "tool_args_summary": (
+            f"filename={filename}, doc_id={doc_id}, label={scan_label}, "
+            f"score={scan_score}, quarantined={quarantined}"
+        )[:_MAX_SUMMARY_CHARS],
+        "verdict": ingress_verdict,
+        "layer": "INGRESS",
+        "stage": "INGRESS",
+        "owasp": policies.owasp_for("INJECTION_QUARANTINED") if quarantined else None,
+        "reason": ingress_reason,
+        "root_intent": ctx.root_intent if ctx is not None and ctx.root_intent else None,
+        "executed": False,
+        "approval_id": None,
+        "latency_ms": ingress_ms,
+        "result": {
+            "doc_id": doc_id,
+            "quarantined": quarantined,
+            "hidden_text_flags": hidden_text_flags,
+            "entity_count": len(entities),
+        },
+        "error": None,
+        "stage_latencies_ms": {"INGRESS": ingress_ms},
+    }
+    try:
+        audit.log_event(ingress_event)
+    except Exception as exc:
+        logger.warning("Failed to log INGRESS audit event (%s).", type(exc).__name__)
 
     # Log metadata only; never log document text.
     logger.info(
-        "Uploaded document doc_id=%s session_id=%s filename=%s chars=%d scan_label=%s tainted=%s",
+        "Uploaded document doc_id=%s session_id=%s filename=%s chars=%d scan_label=%s quarantined=%s",
         doc_id,
         clean_session_id,
         filename,
         len(text),
         scan_label,
-        tainted,
+        quarantined,
     )
 
     return UploadResponse(
@@ -431,6 +639,12 @@ def upload(
         scan_score=scan_score,
         scan_reason=scan_reason,
         tainted=tainted,
+        quarantined=quarantined,
+        entities=sorted(entities),
+        hidden_text_flags=hidden_text_flags,
+        summary=summary_dict,
+        windows=windows,
+        latency_ms=ingress_ms,
     )
 
 
@@ -452,13 +666,13 @@ def list_approvals(
         ) from None
 
 
-@app.post("/approvals/{approval_id}/decision", response_model=ToolEvent)
+@app.post("/approvals/{approval_id}/decision", response_model=ApprovalDecisionResponse)
 def decide_approval(
     approval_id: str,
     payload: ApprovalDecisionRequest,
     auth: dict[str, Any] = Depends(_require_auth),
-) -> ToolEvent:
-    """Record a human approval decision and execute or log rejection."""
+) -> ApprovalDecisionResponse:
+    """Record approval decision, resume agent (falling back to execute_approved), and return answer + events."""
     _ = auth
     start = time.perf_counter()
     try:
@@ -471,7 +685,26 @@ def decide_approval(
             detail=str(exc) or "Approval storage error.",
         ) from None
 
+    approval_session_id = str(approval.get("session_id", ""))
+    resume_fn = getattr(agent, "resume_agent", None)
+
     if payload.decision == "APPROVED":
+        if callable(resume_fn):
+            try:
+                answer, resumed_events = resume_fn(
+                    approval_session_id,
+                    approval_id,
+                    "APPROVED",
+                )
+                events_list = list(resumed_events or [])
+                if events_list:
+                    return _build_decision_response(str(answer), events_list, events_list[-1])
+            except Exception as exc:
+                logger.warning(
+                    "agent.resume_agent failed (%s); falling back to execute_approved.",
+                    type(exc).__name__,
+                )
+
         try:
             event = middleware.execute_approved(approval_id, payload.decided_by)
         except ValueError as exc:
@@ -481,13 +714,17 @@ def decide_approval(
                 status_code=502,
                 detail=str(exc) or "Approval storage error.",
             ) from None
-        return ToolEvent.model_validate(event)
+        return _build_decision_response(
+            _decision_answer_for_event(event, "APPROVED"),
+            [event],
+            event,
+        )
 
     tool_name = str(approval.get("tool_name", ""))
     args = approval.get("args", {})
-    approval_session_id = str(approval.get("session_id", ""))
     ctx = session_state.get_context(approval_session_id)
     reason = "REJECTED_BY_HUMAN"
+    elapsed = _elapsed_ms(start)
     event = {
         "event_id": str(uuid4()),
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -503,15 +740,36 @@ def decide_approval(
         "root_intent": ctx.root_intent if ctx is not None and ctx.root_intent else None,
         "executed": False,
         "approval_id": approval_id,
-        "latency_ms": _elapsed_ms(start),
+        "latency_ms": elapsed,
         "result": None,
         "error": None,
+        "stage_latencies_ms": {"HUMAN": elapsed},
     }
     try:
         audit.log_event(event)
     except Exception as exc:
         logger.warning("Failed to log rejection audit event (%s).", type(exc).__name__)
-    return ToolEvent.model_validate(event)
+
+    answer = _decision_answer_for_event(event, "REJECTED")
+    events_out = [event]
+    if callable(resume_fn):
+        try:
+            resumed_answer, resumed_events = resume_fn(
+                approval_session_id,
+                approval_id,
+                "REJECTED",
+            )
+            if resumed_answer:
+                answer = str(resumed_answer)
+            if resumed_events:
+                events_out = list(resumed_events)
+        except Exception as exc:
+            logger.warning(
+                "agent.resume_agent on rejection failed (%s); keeping rejection event.",
+                type(exc).__name__,
+            )
+
+    return _build_decision_response(answer, events_out, event)
 
 
 @app.get("/audit/verify")
@@ -532,3 +790,45 @@ def audit_tamper_demo(auth: dict[str, Any] = Depends(_require_auth)) -> dict[str
     """Run the rolled-back append-only tamper refusal demonstration."""
     _ = auth
     return audit.tamper_demo()
+
+
+@app.get("/outbox")
+def get_outbox(
+    limit: int = 50,
+    auth: dict[str, Any] = Depends(_require_auth),
+) -> list[dict[str, Any]]:
+    """Return newest-first simulated outbox entries."""
+    _ = auth
+    from app import database
+
+    try:
+        return database.list_outbox(limit=limit)
+    except database.DatabaseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc) or "Outbox storage error.",
+        ) from None
+
+
+@app.get("/metrics/latest")
+def get_metrics_latest(auth: dict[str, Any] = Depends(_require_auth)) -> dict[str, Any]:
+    """Read and return the latest evaluation report from reports/latest_eval.json."""
+    _ = auth
+    if not LATEST_EVAL_PATH.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Latest evaluation report not found at reports/latest_eval.json.",
+        )
+    try:
+        data = json.loads(LATEST_EVAL_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise HTTPException(
+            status_code=502,
+            detail="Failed to read reports/latest_eval.json.",
+        ) from None
+    if not isinstance(data, dict):
+        raise HTTPException(
+            status_code=502,
+            detail="Malformed reports/latest_eval.json payload.",
+        )
+    return data

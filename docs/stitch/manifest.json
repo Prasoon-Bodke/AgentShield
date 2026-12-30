@@ -1,0 +1,211 @@
+{
+  "project_id": "3981360521162663804",
+  "project_name": "projects/3981360521162663804",
+  "title": "AgentShield Security Dashboard",
+  "design_system_asset": "assets/canvas_node_node_8422137739813859633",
+  "screen_count": 18,
+  "screens": [
+    {
+      "file": "screens/01-login.html",
+      "title": "Login",
+      "stitch_screen_id": "node_14153481691524039579",
+      "width": 1440,
+      "height": 1024,
+      "device_type": "DESKTOP",
+      "bytes": 6082337,
+      "embedded_data_uris": 2,
+      "image": "images/01-login.png"
+    },
+    {
+      "file": "screens/02-chat.html",
+      "title": "Chat",
+      "stitch_screen_id": "node_17263195383693696569",
+      "width": 1440,
+      "height": 1024,
+      "device_type": "DESKTOP",
+      "bytes": 3072498,
+      "embedded_data_uris": 1,
+      "image": "images/02-chat.png"
+    },
+    {
+      "file": "screens/03-chat-approval-modal.html",
+      "title": "Chat \u2014 Approval Modal",
+      "stitch_screen_id": "node_3894515889139563918",
+      "width": 1440,
+      "height": 1024,
+      "device_type": "DESKTOP",
+      "bytes": 3067417,
+      "embedded_data_uris": 1,
+      "image": "images/03-chat-approval-modal.png"
+    },
+    {
+      "file": "screens/04-chat-demo-mode.html",
+      "title": "Chat \u2014 Demo Mode",
+      "stitch_screen_id": "node_10575115785568650536",
+      "width": 1440,
+      "height": 1024,
+      "device_type": "DESKTOP",
+      "bytes": 3057737,
+      "embedded_data_uris": 1,
+      "image": "images/04-chat-demo-mode.png"
+    },
+    {
+      "file": "screens/05-chat-shield-off.html",
+      "title": "Chat \u2014 Shield OFF",
+      "stitch_screen_id": "node_15537211995279283301",
+      "width": 1280,
+      "height": 1024,
+      "device_type": "DESKTOP",
+      "bytes": 3064105,
+      "embedded_data_uris": 1,
+      "image": "images/05-chat-shield-off.png"
+    },
+    {
+      "file": "screens/06-documents.html",
+      "title": "Documents",
+      "stitch_screen_id": "node_3485529283635485721",
+      "width": 1280,
+      "height": 1024,
+      "device_type": "DESKTOP",
+      "bytes": 3058182,
+      "embedded_data_uris": 1,
+      "image": "images/06-documents.png"
+    },
+    {
+      "file": "screens/07-documents-flagged.html",
+      "title": "Documents \u2014 Flagged",
+      "stitch_screen_id": "node_14580221748201772446",
+      "width": 1280,
+      "height": 1024,
+      "device_type": "DESKTOP",
+      "bytes": 3056464,
+      "embedded_data_uris": 1,
+      "image": "images/07-documents-flagged.png"
+    },
+    {
+      "file": "screens/08-approvals.html",
+      "title": "Approvals",
+      "stitch_screen_id": "node_14560247746556137424",
+      "width": 1280,
+      "height": 1024,
+      "device_type": "DESKTOP",
+      "bytes": 3060804,
+      "embedded_data_uris": 1,
+      "image": "images/08-approvals.png"
+    },
+    {
+      "file": "screens/09-approvals-approved.html",
+      "title": "Approvals \u2014 Approved",
+      "stitch_screen_id": "node_16320652783904038201",
+      "width": 1280,
+      "height": 1024,
+      "device_type": "DESKTOP",
+      "bytes": 3058120,
+      "embedded_data_uris": 1,
+      "image": "images/09-approvals-approved.png"
+    },
+    {
+      "file": "screens/10-approvals-read-only.html",
+      "title": "Approvals \u2014 Read-only",
+      "stitch_screen_id": "node_2058292610677551488",
+      "width": 1280,
+      "height": 1024,
+      "device_type": "DESKTOP",
+      "bytes": 3057402,
+      "embedded_data_uris": 1,
+      "image": "images/10-approvals-read-only.png"
+    },
+    {
+      "file": "screens/11-side-by-side.html",
+      "title": "Side-by-side",
+      "stitch_screen_id": "node_4702024071647380020",
+      "width": 1280,
+      "height": 1183,
+      "device_type": "DESKTOP",
+      "bytes": 3064654,
+      "embedded_data_uris": 1,
+      "image": "images/11-side-by-side.png"
+    },
+    {
+      "file": "screens/12-side-by-side-disabled.html",
+      "title": "Side-by-side \u2014 Disabled",
+      "stitch_screen_id": "node_14686532278935272120",
+      "width": 1280,
+      "height": 1024,
+      "device_type": "DESKTOP",
+      "bytes": 3055119,
+      "embedded_data_uris": 1,
+      "image": "images/12-side-by-side-disabled.png"
+    },
+    {
+      "file": "screens/13-audit.html",
+      "title": "Audit",
+      "stitch_screen_id": "node_12637310973843415920",
+      "width": 1440,
+      "height": 1057,
+      "device_type": "DESKTOP",
+      "bytes": 3074887,
+      "embedded_data_uris": 1,
+      "image": "images/13-audit.png"
+    },
+    {
+      "file": "screens/14-overview.html",
+      "title": "Overview",
+      "stitch_screen_id": "node_4052199861932921461",
+      "width": 1280,
+      "height": 1347,
+      "device_type": "DESKTOP",
+      "bytes": 3072520,
+      "embedded_data_uris": 1,
+      "image": "images/14-overview.png"
+    },
+    {
+      "file": "screens/15-metrics.html",
+      "title": "Metrics",
+      "stitch_screen_id": "node_7435867478407539273",
+      "width": 1440,
+      "height": 2218,
+      "device_type": "DESKTOP",
+      "bytes": 3086509,
+      "embedded_data_uris": 1,
+      "image": "images/15-metrics.png"
+    },
+    {
+      "file": "screens/16-outbox.html",
+      "title": "Outbox",
+      "stitch_screen_id": "node_1915931344475535585",
+      "width": 1440,
+      "height": 1024,
+      "device_type": "DESKTOP",
+      "bytes": 3062085,
+      "embedded_data_uris": 1,
+      "image": "images/16-outbox.png"
+    },
+    {
+      "file": "screens/17-settings.html",
+      "title": "Settings",
+      "stitch_screen_id": "node_2490561443026241661",
+      "width": 1440,
+      "height": 1241,
+      "device_type": "DESKTOP",
+      "bytes": 3059256,
+      "embedded_data_uris": 1,
+      "image": "images/17-settings.png"
+    },
+    {
+      "file": "screens/18-system-empty-states.html",
+      "title": "System & Empty States",
+      "stitch_screen_id": "node_8302105546761258897",
+      "width": 1280,
+      "height": 512,
+      "device_type": "DESIGN",
+      "bytes": 11429,
+      "embedded_data_uris": 0,
+      "image": "images/18-system-empty-states.png"
+    }
+  ],
+  "project_thumbnail": "images/project-thumbnail.png",
+  "embedded_assets": [
+    "images/embedded-asset-1.png"
+  ]
+}

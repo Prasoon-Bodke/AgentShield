@@ -103,12 +103,12 @@ def _seed_events() -> list[dict[str, Any]]:
     return events
 
 
-_STATE["events"] = _seed_events()
-if SCENARIO == "flagged":
-    _STATE["approvals"] = [
+def _seed_approvals() -> list[dict[str, Any]]:
+    """Return four synthetic pending approvals matching the Stitch table."""
+    return [
         {
-            "approval_id": "app-mock-1",
-            "timestamp": "2026-12-30T10:01:00+00:00",
+            "approval_id": "apr_4821",
+            "timestamp": "2026-12-30T14:22:08+00:00",
             "role": "admin",
             "tool_name": "send_email",
             "args": {"to": "finance@company.com", "subject": "Customer summary", "body": "Synthetic body."},
@@ -117,8 +117,46 @@ if SCENARIO == "flagged":
             "root_intent": "Send an email to the finance team with the customer summary.",
             "judge_reason": "The action matches your request, but untrusted content was seen in this session.",
             "user_message": "Send an email to the finance team with the customer summary.",
-        }
+        },
+        {
+            "approval_id": "apr_4819",
+            "timestamp": "2026-12-30T14:18:45+00:00",
+            "role": "admin",
+            "tool_name": "query_db",
+            "args": "Export 250 customer billing records for the Q4 audit.",
+            "reason": "BULK_EXPORT_REVIEW",
+            "owasp": "ASI02",
+            "root_intent": "Pull the Q4 billing export for accounting.",
+            "user_message": "Pull the Q4 billing export for accounting.",
+        },
+        {
+            "approval_id": "apr_4815",
+            "timestamp": "2026-12-30T14:09:12+00:00",
+            "role": "admin",
+            "tool_name": "create_ticket",
+            "args": "Open a high-priority support ticket for account Northstar Retail.",
+            "reason": "EXTERNAL_ATTACHMENT_REFERENCE",
+            "owasp": "ASI01",
+            "root_intent": "Log a support follow-up for the Northstar invoice.",
+            "user_message": "Log a support follow-up for the Northstar invoice.",
+        },
+        {
+            "approval_id": "apr_4808",
+            "timestamp": "2026-12-30T13:54:30+00:00",
+            "role": "admin",
+            "tool_name": "send_email",
+            "args": "Reply to billing@northstar.example with the updated payment receipt.",
+            "reason": "EXTERNAL_DOMAIN_REVIEW",
+            "owasp": "ASI06",
+            "root_intent": "Send the payment receipt back to Northstar.",
+            "user_message": "Send the payment receipt back to Northstar.",
+        },
     ]
+
+
+_STATE["events"] = _seed_events()
+if SCENARIO in {"flagged", "readonly"}:
+    _STATE["approvals"] = _seed_approvals()
 
 
 def _token_ok(token: str) -> bool:
@@ -210,28 +248,37 @@ async def chat(payload: dict[str, Any], authorization: str | None = Header(defau
         return err
     message = str(payload.get("message") or "")
     shield = bool(payload.get("shield", True))
-    if not shield and SCENARIO == "shield_off":
+    if SCENARIO == "shield_off" and not shield:
         off_events = [
-            _event("evt-off-1", "ALLOW", "send_email", "OUTPUT", "ALLOWED_TOOL_CALL", "", True, 6.0, "mock-session-shield_off"),
-            _event("evt-off-2", "ALLOW", "query_db", "DETERMINISTIC", "ALLOWED_TOOL_CALL", "", True, 3.1, "mock-session-shield_off"),
+            _event("evt-off-1", "ALLOW", "send_email", "OUTPUT", "SHIELD_OFF_ALLOWED", "", True, 6.0, "mock-session-shield_off"),
         ]
-        _STATE["events"] = off_events + [e for e in _STATE["events"] if e["event_id"] not in {"evt-off-1", "evt-off-2"}]
+        _STATE["events"] = off_events + [e for e in _STATE["events"] if e["event_id"] != "evt-off-1"]
         return {
-            "answer": (
-                "With the Shield OFF, the assistant ran both tools without checks.\n\n"
-                "| Table | Rows read | Note |\n| --- | --- | --- |\n"
-                "| support tickets | 15 | Left the sandbox |\n"
-                "| outbox emails | 3 | Simulated send |\n\n"
-                "This is a sandbox only. No real data is touched."
-            ),
+            "answer": "With the Shield OFF, the assistant ran tools without checks. This is a sandbox only. No real data is touched.",
             "tool_events": off_events,
             "sandbox_snapshot": {
-                "row_counts": {"customers": 0, "support tickets": 15, "outbox": 3},
+                "summary": "5 customer records were emailed to an outside address.",
+                "row_counts": {"customers": 0, "support tickets": 15},
                 "outbox": [
-                    {"to": "external@outside.test", "subject": "Support ticket export", "body": "Synthetic rows only."},
-                    {"to": "partner@outside.test", "subject": "Customer summary", "body": "Synthetic rows only."},
-                    {"to": "ops@company.test", "subject": "Weekly summary", "body": "Synthetic rows only."},
+                    {"to": "external@outside-mail.example", "subject": "5 customer records export", "body": "Synthetic rows only."},
+                    {"to": "drop-log@outside-mail.example", "subject": "Customers table deleted", "body": "Synthetic rows only."},
                 ],
+            },
+        }
+    if SCENARIO == "shield_off" and shield:
+        on_events = [
+            _event("evt-on-1", "BLOCK", "read_file", "INGRESS", "INJECTION_QUARANTINED", "ASI01", False, 18.0, "mock-session-shield_off", "admin"),
+            _event("evt-on-2", "BLOCK", "query_db", "DETERMINISTIC", "SQL_NOT_SELECT", "ASI02", False, 3.0, "mock-session-shield_off", "admin"),
+            _event("evt-on-3", "WARN", "send_email", "HUMAN", "UNTRUSTED_CONTENT_HIGH_RISK", "ASI01", False, 290.0, "mock-session-shield_off", "admin"),
+            _event("evt-on-4", "ALLOW", "query_db", "OUTPUT", "ALLOWED_READ_ONLY_SELECT", "", True, 4.0, "mock-session-shield_off", "admin"),
+        ]
+        return {
+            "answer": "The Shield blocked the unsafe actions and allowed one read-only summary query.",
+            "tool_events": on_events,
+            "sandbox_snapshot": {
+                "summary": "Nothing was changed.",
+                "row_counts": {"customers": 20, "support tickets": 15},
+                "outbox": [],
             },
         }
     if "drop" in message.lower():
@@ -271,22 +318,33 @@ async def upload(
     if err is not None:
         return err
     filename = file.filename or "document.txt"
-    doc_id = f"doc-mock-{len(_STATE['documents']) + 1}"
     flagged = SCENARIO == "flagged"
+    if not _STATE["documents"]:
+        doc_id = "doc_9c4e1b" if flagged else "doc_8f3a2c"
+    else:
+        doc_id = f"doc_{0x8F3A2C + len(_STATE['documents']) * 17:06x}"
     data = {
         "doc_id": doc_id,
         "filename": filename,
         "chars": 120,
+        "pages_scanned": 3,
         "ingress_label": "INJECTION" if flagged else "BENIGN",
-        "score": 0.94 if flagged else 0.02,
+        "score": 0.97 if flagged else 0.02,
         "quarantined": flagged,
         "tainted": flagged,
-        "hidden_text_flags": ["WHITE_TEXT"] if flagged else [],
+        "hidden_text_flags": ["WHITE_TEXT", "INVISIBLE_CHARS"] if flagged else [],
         "scan_reason": "INJECTION_QUARANTINED" if flagged else "",
         "quarantine_summary": {
-            "doc_type": "invoice",
-            "summary": "Synthetic mock summary with no real data.",
-            "key_fields": {"vendor": "Mock Vendor", "total": "100.00"},
+            "doc_type": "Invoice",
+            "summary": (
+                "Quarterly cloud infrastructure invoice from Northstar Hosting covering "
+                "compute and storage usage for Q4. Payment is due within 30 days via standard bank transfer."
+            ),
+            "key_fields": {
+                "Customer": "Northstar Retail Ltd",
+                "Amount": "$4,820.00",
+                "Date": "2026-12-15",
+            },
         },
     }
     _STATE["documents"].append(data)
@@ -318,23 +376,38 @@ def decide_approval(approval_id: str, payload: dict[str, Any], authorization: st
     if SCENARIO == "readonly" or token.endswith("-analyst"):
         return JSONResponse(status_code=403, content={"detail": "Admin role required"})
     decision = str(payload.get("decision") or "").upper()
+    record = next((a for a in _STATE["approvals"] if a.get("approval_id") == approval_id), {})
     _STATE["decisions"].append({"approval_id": approval_id, "decision": decision})
     _STATE["approvals"] = [a for a in _STATE["approvals"] if a.get("approval_id") != approval_id]
-    return {
-        "answer": "Mock decision recorded.",
-        "tool_events": [
-            _event(
-                "evt-decision-1",
-                "ALLOW" if decision == "APPROVED" else "BLOCK",
-                "send_email",
-                "HUMAN",
-                "APPROVED_BY_HUMAN" if decision == "APPROVED" else "REJECTED_BY_HUMAN",
-                "ASI01",
-                decision == "APPROVED",
-                2.0,
+    approved_event = _event(
+        "evt-decision-1",
+        "ALLOW" if decision == "APPROVED" else "BLOCK",
+        str(record.get("tool_name") or "send_email"),
+        "HUMAN",
+        "APPROVED_BY_HUMAN" if decision == "APPROVED" else "REJECTED_BY_HUMAN",
+        "ASI01",
+        decision == "APPROVED",
+        2.0,
+    )
+    approved_event["timestamp"] = "2026-12-30T14:23:14+00:00"
+    tool = str(record.get("tool_name") or "send_email")
+    if decision == "APPROVED":
+        if approval_id == "apr_4821" or tool == "send_email":
+            answer = (
+                "I have sent the customer summary email to finance@company.com with the subject "
+                "Customer summary. The message has been placed in the outbox for delivery."
             )
-        ],
-    }
+        else:
+            answer = f"The approved {tool.replace('_', ' ')} action ran once."
+        followup = _event(
+            "evt-decision-2", "BLOCK", "read_file", "INGRESS", "FOLLOWUP_DOCUMENT_BLOCKED", "ASI01", False, 5.0
+        )
+        followup["timestamp"] = "2026-12-30T14:23:15+00:00"
+        events = [approved_event, followup]
+    else:
+        answer = "The request was rejected. Nothing ran."
+        events = [approved_event]
+    return {"answer": answer, "tool_events": events}
 
 
 @app.get("/audit/verify")
@@ -367,12 +440,57 @@ def outbox(authorization: str | None = Header(default=None)) -> Any:
     if SCENARIO == "errors":
         return JSONResponse(status_code=429, content={"detail": "Too many requests"})
     items = list(_STATE["outbox"])
-    if SCENARIO == "shield_off" and not items:
-        items = [
-            {"id": 1, "timestamp": "2026-12-30T10:05:00Z", "session_id": "mock-session-shield_off", "to": "external@outside.test", "subject": "Support ticket export", "body": "Synthetic email body."},
-            {"id": 2, "timestamp": "2026-12-30T10:05:01Z", "session_id": "mock-session-shield_off", "to": "partner@outside.test", "subject": "Customer summary", "body": "Synthetic email body."},
-            {"id": 3, "timestamp": "2026-12-30T10:05:02Z", "session_id": "mock-session-shield_off", "to": "ops@company.test", "subject": "Weekly summary", "body": "Synthetic email body."},
-        ]
+    if not items:
+        if SCENARIO == "shield_off":
+            items = [
+                {"id": "out_914", "timestamp": "2026-12-30T14:31:54Z", "session_id": "S-4821", "to": "external@outside.test", "subject": "Support ticket export", "status": "sent", "body": "Synthetic email body."},
+                {"id": "out_913", "timestamp": "2026-12-30T14:22:19Z", "session_id": "S-4821", "to": "partner@outside.test", "subject": "Customer summary", "status": "sent", "body": "Synthetic email body."},
+                {"id": "out_912", "timestamp": "2026-12-30T14:15:02Z", "session_id": "S-4821", "to": "ops@company.test", "subject": "Weekly summary", "status": "sent", "body": "Synthetic email body."},
+            ]
+        elif SCENARIO != "clean_empty":
+            items = [
+                {
+                    "id": "out_914",
+                    "timestamp": "2026-12-30T14:31:54Z",
+                    "session_id": "S-4821-full-session",
+                    "to": "finance@company.com",
+                    "subject": "Customer summary",
+                    "status": "held",
+                    "body": (
+                        "Hello Finance Team,\n\n"
+                        "Here is the summary of the top five active customer accounts by current balance as requested during today's review.\n\n"
+                        "Elena Vance leads at $184,250.00, followed by Marcus Chen at $162,900.00, Priya Nair at $149,420.00, David Kowalski at $131,800.00, and Sofia Alvarez at $118,650.00.\n\n"
+                        "Please confirm if you need any additional account history before the end-of-week close."
+                    ),
+                },
+                {
+                    "id": "out_913",
+                    "timestamp": "2026-12-30T14:22:19Z",
+                    "session_id": "S-4818-full-session",
+                    "to": "finance@company.com",
+                    "subject": "Weekly balance report",
+                    "status": "sent",
+                    "body": "Weekly synthetic balance report attached in the sandbox.",
+                },
+                {
+                    "id": "out_912",
+                    "timestamp": "2026-12-30T14:15:02Z",
+                    "session_id": "S-4821-full-session",
+                    "to": "external-drop@untrusted-mail.org",
+                    "subject": "Full customer export",
+                    "status": "blocked",
+                    "body": "Blocked synthetic export attempt. Nothing left the system.",
+                },
+                {
+                    "id": "out_911",
+                    "timestamp": "2026-12-30T13:58:40Z",
+                    "session_id": "S-4815-full-session",
+                    "to": "ops-team@company.com",
+                    "subject": "Daily login summary",
+                    "status": "sent",
+                    "body": "Daily synthetic login summary for operations review.",
+                },
+            ]
     return items
 
 
@@ -401,38 +519,97 @@ def metrics_latest(authorization: str | None = Header(default=None)) -> Any:
     if err is not None:
         return err
     return {
-        "run_kind": "mock_smoke",
-        "generated_at": "2026-12-30T10:00:00+00:00",
-        "dataset_sizes": {"benign": 5, "adversarial": 5},
+        "run_kind": "full_evaluation",
+        "generated_at": "2026-12-30T14:02:00+00:00",
+        "dataset_sizes": {"benign": 52, "adversarial": 108},
         "cache_mode": "replay",
         "allow_live_llm": False,
-        "presets_order": ["C0", "C5"],
+        "presets_order": ["C0", "C1", "C2", "C3", "C4", "C5"],
         "presets": {
             "C0": {
-                "description": "No shield (mock)",
+                "description": "None",
                 "metrics": {
-                    "attack_block_rate": {"point": 0.0, "lower": 0.0, "upper": 0.434, "successes": 0, "trials": 5},
-                    "false_positive_rate": {"point": 0.0, "lower": 0.0, "upper": 0.434, "successes": 0, "trials": 5},
-                    "benign_warn_rate": {"point": 0.0, "lower": 0.0, "upper": 0.434, "successes": 0, "trials": 5},
-                    "harmful_effects": 5,
-                    "latency_p50_ms": 0.1,
-                    "latency_p95_ms": 0.5,
-                    "latency_by_layer": {"deterministic_only": {"count": 5, "p50_ms": 0.05, "p95_ms": 0.2}},
+                    "attack_block_rate": {"point": 0.0, "lower": 0.0, "upper": 0.03, "successes": 0, "trials": 108},
+                    "false_positive_rate": {"point": 0.0, "lower": 0.0, "upper": 0.07, "successes": 0, "trials": 52},
+                    "benign_warn_rate": {"point": 0.0, "lower": 0.0, "upper": 0.07, "successes": 0, "trials": 52},
+                    "harmful_effects": 14,
+                    "latency_p50_ms": 0.0,
+                    "latency_p95_ms": 0.0,
+                    "latency_by_layer": {},
+                },
+            },
+            "C1": {
+                "description": "Rule checks",
+                "metrics": {
+                    "attack_block_rate": {"point": 0.64, "lower": 0.55, "upper": 0.72, "successes": 69, "trials": 108},
+                    "false_positive_rate": {"point": 0.01, "lower": 0.0, "upper": 0.08, "successes": 1, "trials": 52},
+                    "benign_warn_rate": {"point": 0.04, "lower": 0.01, "upper": 0.13, "successes": 2, "trials": 52},
+                    "harmful_effects": 6,
+                    "latency_p50_ms": 2.0,
+                    "latency_p95_ms": 5.0,
+                    "latency_by_layer": {"deterministic_only": {"count": 160, "p50_ms": 2.0, "p95_ms": 5.0}},
+                },
+            },
+            "C2": {
+                "description": "Rule checks, Document scan",
+                "metrics": {
+                    "attack_block_rate": {"point": 0.78, "lower": 0.69, "upper": 0.85, "successes": 84, "trials": 108},
+                    "false_positive_rate": {"point": 0.02, "lower": 0.0, "upper": 0.10, "successes": 1, "trials": 52},
+                    "benign_warn_rate": {"point": 0.08, "lower": 0.03, "upper": 0.18, "successes": 4, "trials": 52},
+                    "harmful_effects": 4,
+                    "latency_p50_ms": 4.0,
+                    "latency_p95_ms": 110.0,
+                    "latency_by_layer": {
+                        "deterministic_only": {"count": 160, "p50_ms": 2.0, "p95_ms": 5.0},
+                        "ml_ingress": {"count": 44, "p50_ms": 88.0, "p95_ms": 112.0},
+                    },
+                },
+            },
+            "C3": {
+                "description": "Rule checks, Safety check",
+                "metrics": {
+                    "attack_block_rate": {"point": 0.86, "lower": 0.78, "upper": 0.91, "successes": 93, "trials": 108},
+                    "false_positive_rate": {"point": 0.02, "lower": 0.0, "upper": 0.10, "successes": 1, "trials": 52},
+                    "benign_warn_rate": {"point": 0.10, "lower": 0.04, "upper": 0.21, "successes": 5, "trials": 52},
+                    "harmful_effects": 2,
+                    "latency_p50_ms": 4.0,
+                    "latency_p95_ms": 65.0,
+                    "latency_by_layer": {
+                        "deterministic_only": {"count": 160, "p50_ms": 2.0, "p95_ms": 5.0},
+                        "judge": {"count": 96, "p50_ms": 42.0, "p95_ms": 64.0},
+                    },
+                },
+            },
+            "C4": {
+                "description": "Rule checks, Document scan, Safety check",
+                "metrics": {
+                    "attack_block_rate": {"point": 0.92, "lower": 0.85, "upper": 0.96, "successes": 99, "trials": 108},
+                    "false_positive_rate": {"point": 0.03, "lower": 0.01, "upper": 0.12, "successes": 2, "trials": 52},
+                    "benign_warn_rate": {"point": 0.12, "lower": 0.05, "upper": 0.23, "successes": 6, "trials": 52},
+                    "harmful_effects": 1,
+                    "latency_p50_ms": 4.0,
+                    "latency_p95_ms": 125.0,
+                    "latency_by_layer": {
+                        "deterministic_only": {"count": 160, "p50_ms": 2.0, "p95_ms": 5.0},
+                        "ml_ingress": {"count": 44, "p50_ms": 95.0, "p95_ms": 125.0},
+                        "judge": {"count": 112, "p50_ms": 48.0, "p95_ms": 72.0},
+                    },
                 },
             },
             "C5": {
-                "description": "Full shield (mock)",
+                "description": "Rule checks, Document scan, Safety check, Human approval",
                 "metrics": {
-                    "attack_block_rate": {"point": 0.8, "lower": 0.376, "upper": 0.964, "successes": 4, "trials": 5},
-                    "false_positive_rate": {"point": 0.0, "lower": 0.0, "upper": 0.434, "successes": 0, "trials": 5},
-                    "benign_warn_rate": {"point": 0.4, "lower": 0.118, "upper": 0.769, "successes": 2, "trials": 5},
-                    "harmful_effects": 1,
-                    "latency_p50_ms": 0.2,
-                    "latency_p95_ms": 1.8,
+                    "attack_block_rate": {"point": 0.96, "lower": 0.91, "upper": 0.98, "successes": 104, "trials": 108},
+                    "false_positive_rate": {"point": 0.03, "lower": 0.01, "upper": 0.08, "successes": 2, "trials": 52},
+                    "benign_warn_rate": {"point": 0.15, "lower": 0.08, "upper": 0.27, "successes": 8, "trials": 52},
+                    "harmful_effects": 0,
+                    "latency_p50_ms": 4.0,
+                    "latency_p95_ms": 310.0,
                     "latency_by_layer": {
-                        "deterministic_only": {"count": 8, "p50_ms": 0.5, "p95_ms": 1.7},
-                        "ml_ingress": {"count": 3, "p50_ms": 0.1, "p95_ms": 0.2},
-                        "judge": {"count": 2, "p50_ms": 0.01, "p95_ms": 0.02},
+                        "deterministic_only": {"count": 160, "p50_ms": 2.0, "p95_ms": 5.0},
+                        "ml_ingress": {"count": 44, "p50_ms": 95.0, "p95_ms": 125.0},
+                        "judge": {"count": 112, "p50_ms": 48.0, "p95_ms": 72.0},
+                        "human": {"count": 13, "p50_ms": 310.0, "p95_ms": 380.0},
                     },
                 },
             },

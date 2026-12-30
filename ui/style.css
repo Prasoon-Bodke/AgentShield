@@ -2105,3 +2105,2488 @@ gradio-app:has(#agentshield-app) {
   font-size: 12px;
   line-height: 18px;
 }
+/* ---------- Batch 3: Documents, Approvals, Side-by-side ---------- */
+
+#agentshield-app .as-hidden-legacy {
+  display: none !important;
+}
+
+#agentshield-app #agentshield-taint-banner,
+#agentshield-app #agentshield-sbs-banner,
+#agentshield-app #agentshield-approval-readonly,
+#agentshield-app #agentshield-approval-decision,
+#agentshield-app #agentshield-approval-detail,
+#agentshield-app #agentshield-doc-page-count,
+#agentshield-app #agentshield-docs-head-right,
+#agentshield-app #agentshield-doc-list,
+#agentshield-app #agentshield-scan-result,
+#agentshield-app #agentshield-quarantine-summary {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+#agentshield-app .as-taint-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 56px;
+  background: var(--as-block-container);
+  border-top: 1px solid color-mix(in srgb, var(--as-block) 55%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--as-block) 55%, transparent);
+  color: var(--as-on-block-container);
+  font-family: var(--as-font);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+#agentshield-app .as-taint-icon,
+#agentshield-app .as-quarantine-icon,
+#agentshield-app .as-sbs-banner-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  color: currentColor;
+}
+
+/* Documents */
+
+#agentshield-app .as-page-head {
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 4px 0 20px !important;
+}
+
+#agentshield-app .as-page-head > div {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+#agentshield-app .as-page-title {
+  margin: 0;
+  font-family: var(--as-font);
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 600;
+  color: var(--as-text);
+}
+
+#agentshield-app #agentshield-docs-head-right {
+  width: auto !important;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: nowrap !important;
+}
+
+#agentshield-app #agentshield-doc-page-count {
+  color: var(--as-muted);
+  font-family: var(--as-font);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+#agentshield-app #agentshield-doc-page-count p {
+  margin: 0 !important;
+}
+
+#agentshield-app #agentshield-docs-layout {
+  gap: 24px !important;
+  align-items: flex-start;
+}
+
+#agentshield-app #agentshield-upload-card {
+  padding: 24px !important;
+  gap: 0 !important;
+  flex: 1 1 0;
+}
+
+#agentshield-app .as-upload-title {
+  margin: 0 0 18px !important;
+}
+
+#agentshield-app #agentshield-doc-dropzone {
+  border: 1px dashed var(--as-border-strong) !important;
+  border-radius: 8px !important;
+  background: color-mix(in srgb, var(--as-elevated) 35%, transparent) !important;
+  padding: 26px 24px 22px !important;
+  gap: 0 !important;
+  align-items: center;
+  justify-content: center;
+  min-height: 238px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+#agentshield-app #agentshield-doc-dropzone.is-dragover {
+  border-color: var(--as-accent) !important;
+  background: var(--as-accent-container) !important;
+}
+
+#agentshield-app #agentshield-doc-dropzone > div {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  box-shadow: none !important;
+  width: auto !important;
+  flex: 0 0 auto !important;
+}
+
+#agentshield-app .as-dropzone-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 5px;
+}
+
+#agentshield-app .as-dropzone-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--as-elevated);
+  color: var(--as-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 6px;
+}
+
+#agentshield-app .as-dropzone-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+#agentshield-app .as-dropzone-title {
+  font-family: var(--as-font);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-dropzone-hint {
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--as-muted);
+  margin-bottom: 8px;
+}
+
+#agentshield-app #agentshield-doc-upload-btn {
+  background: var(--as-accent) !important;
+  color: var(--as-on-accent) !important;
+  border: none !important;
+  border-radius: 8px !important;
+  padding: 8px 18px !important;
+  font-family: var(--as-font) !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  min-height: 36px !important;
+  height: 36px !important;
+  width: auto !important;
+  min-width: 0 !important;
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+#agentshield-app #agentshield-doc-upload-btn::before {
+  content: "+";
+  font-size: 17px;
+  line-height: 1;
+  font-weight: 500;
+}
+
+#agentshield-app .as-doc-list-label {
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--as-muted);
+  margin: 18px 0 10px;
+}
+
+#agentshield-app .as-doc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#agentshield-app .as-doc-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--as-elevated);
+  border: 1px solid var(--as-border);
+  border-radius: 8px;
+}
+
+#agentshield-app .as-doc-file-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--as-muted);
+  flex: 0 0 auto;
+}
+
+#agentshield-app .as-doc-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#agentshield-app .as-doc-name {
+  font-family: var(--as-font);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--as-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#agentshield-app .as-doc-id-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+#agentshield-app .as-doc-id {
+  font-family: var(--as-font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--as-muted);
+  background: transparent;
+  padding: 0;
+}
+
+#agentshield-app .as-doc-copy,
+#agentshield-app .as-doc-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 6px;
+  color: var(--as-muted);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+#agentshield-app .as-doc-copy:hover,
+#agentshield-app .as-doc-remove:hover {
+  color: var(--as-text);
+  background: var(--as-card) !important;
+}
+
+#agentshield-app .as-doc-copy.is-copied {
+  color: var(--as-accent);
+}
+
+#agentshield-app .as-scan-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-family: var(--as-font);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  flex: 0 0 auto;
+}
+
+#agentshield-app .as-chip-clean {
+  color: var(--as-on-allow-container);
+  background: var(--as-allow-container);
+  border-color: color-mix(in srgb, var(--as-allow) 45%, transparent);
+}
+
+#agentshield-app .as-chip-quarantined {
+  color: var(--as-on-block-container);
+  background: var(--as-block-container);
+  border-color: color-mix(in srgb, var(--as-block) 55%, transparent);
+}
+
+#agentshield-app .as-doc-empty {
+  font-family: var(--as-font);
+  font-size: 13px;
+  color: var(--as-muted);
+  padding: 4px 0;
+}
+
+#agentshield-app #agentshield-docs-right {
+  gap: 24px !important;
+  flex: 1 1 0;
+}
+
+#agentshield-app .as-doc-scan,
+#agentshield-app .as-quarantine-card {
+  padding: 24px !important;
+  gap: 0 !important;
+}
+
+#agentshield-app .as-doc-scan-head,
+#agentshield-app .as-quarantine-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+#agentshield-app .as-doc-scan-head > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+#agentshield-app .as-scan-for {
+  font-family: var(--as-font);
+  font-size: 14px;
+  color: var(--as-muted);
+  font-weight: 400;
+}
+
+#agentshield-app .as-scan-score-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 24px;
+}
+
+#agentshield-app .as-scan-score-label {
+  font-family: var(--as-font);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-scan-score-value {
+  font-family: var(--as-font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--as-allow);
+}
+
+#agentshield-app .as-doc-scan-block .as-scan-score-value {
+  color: var(--as-block);
+}
+
+#agentshield-app .as-score-track {
+  height: 5px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--as-border);
+  overflow: hidden;
+  margin: 8px 0 18px;
+}
+
+#agentshield-app .as-score-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+
+#agentshield-app .as-score-fill-allow {
+  background: var(--as-allow);
+}
+
+#agentshield-app .as-score-fill-block {
+  background: var(--as-block);
+}
+
+#agentshield-app .as-scan-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+#agentshield-app .as-check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 17px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+#agentshield-app .as-check-ok {
+  color: var(--as-on-allow-container);
+  background: var(--as-allow-container);
+  border-color: color-mix(in srgb, var(--as-allow) 40%, transparent);
+}
+
+#agentshield-app .as-check-warn {
+  color: var(--as-on-warn-container);
+  background: var(--as-warn-container);
+  border-color: color-mix(in srgb, var(--as-warn) 45%, transparent);
+}
+
+#agentshield-app .as-check-neutral {
+  color: var(--as-muted);
+  background: var(--as-elevated);
+  border-color: var(--as-border);
+}
+
+#agentshield-app .as-check-icon {
+  flex: 0 0 auto;
+}
+
+#agentshield-app .as-doc-type {
+  font-family: var(--as-font);
+  font-size: 12px;
+  color: var(--as-muted);
+  white-space: nowrap;
+}
+
+#agentshield-app .as-quarantine-body {
+  padding: 0;
+}
+
+#agentshield-app .as-quarantine-label {
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--as-muted);
+  margin: 16px 0 4px;
+}
+
+#agentshield-app .as-quarantine-text {
+  margin: 0;
+  font-family: var(--as-font);
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-key-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px 24px;
+  padding: 14px 16px;
+  margin-top: 8px;
+  border: 1px solid var(--as-border);
+  border-radius: 8px;
+  background: var(--as-elevated);
+}
+
+#agentshield-app .as-key-label {
+  font-family: var(--as-font);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--as-muted);
+}
+
+#agentshield-app .as-key-value {
+  font-family: var(--as-font);
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 500;
+  color: var(--as-text);
+  margin-top: 2px;
+}
+
+#agentshield-app .as-quarantine-note {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--as-border);
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--as-muted);
+}
+
+#agentshield-app .as-quarantine-flagged {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 22px 24px !important;
+  background: var(--as-block-container) !important;
+  border: 1px solid color-mix(in srgb, var(--as-block) 55%, transparent) !important;
+  border-radius: 10px !important;
+  color: var(--as-on-block-container) !important;
+  font-family: var(--as-font);
+  font-size: 14px;
+  line-height: 21px;
+  font-weight: 500;
+}
+
+#agentshield-app .as-quarantine-flagged .as-quarantine-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--as-block) 50%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#agentshield-app .as-empty-text {
+  font-family: var(--as-font);
+  font-size: 13px;
+  color: var(--as-muted);
+}
+
+/* Approvals */
+
+#agentshield-app .as-approvals-top {
+  align-items: center;
+  gap: 12px;
+  margin: 2px 0 18px !important;
+  flex-wrap: nowrap !important;
+}
+
+#agentshield-app .as-approvals-top > div {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  box-shadow: none !important;
+  width: auto !important;
+  flex: 0 0 auto !important;
+}
+
+#agentshield-app #agentshield-approvals-refresh {
+  background: var(--as-elevated) !important;
+  border: 1px solid var(--as-border) !important;
+  color: var(--as-text) !important;
+  border-radius: 8px !important;
+  font-family: var(--as-font) !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  padding: 7px 14px !important;
+  min-height: 34px !important;
+  width: auto !important;
+  min-width: 0 !important;
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+}
+
+#agentshield-app #agentshield-approvals-refresh::before {
+  content: "\21bb";
+  font-size: 14px;
+  line-height: 1;
+}
+
+#agentshield-app #agentshield-reviewed-by-wrap {
+  margin-left: auto !important;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: nowrap !important;
+  width: auto !important;
+  flex: 0 0 auto !important;
+}
+
+#agentshield-app .as-reviewed-label {
+  font-family: var(--as-font);
+  font-size: 12px;
+  color: var(--as-muted);
+  white-space: nowrap;
+}
+
+#agentshield-app #agentshield-reviewed-by {
+  width: 220px !important;
+  min-width: 220px !important;
+}
+
+#agentshield-app #agentshield-reviewed-by textarea,
+#agentshield-app #agentshield-reviewed-by input {
+  background: var(--as-elevated) !important;
+  border: 1px solid var(--as-border) !important;
+  border-radius: 8px !important;
+  color: var(--as-text) !important;
+  font-family: var(--as-font) !important;
+  font-size: 13px !important;
+  min-height: 36px !important;
+  height: 36px !important;
+  padding: 8px 12px !important;
+}
+
+#agentshield-app #agentshield-approvals-table {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  max-height: none !important;
+}
+
+#agentshield-app #agentshield-approvals-table .table-wrap,
+#agentshield-app #agentshield-approvals-table .table-container {
+  border: 1px solid var(--as-border) !important;
+  border-radius: 10px !important;
+  background: var(--as-card) !important;
+  overflow: hidden !important;
+}
+
+#agentshield-app #agentshield-approvals-table table {
+  width: 100% !important;
+  table-layout: fixed;
+  border-collapse: collapse;
+  background: transparent !important;
+}
+
+#agentshield-app #agentshield-approvals-table thead th {
+  background: var(--as-elevated) !important;
+  color: var(--as-muted) !important;
+  font-family: var(--as-font) !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  text-align: left !important;
+  padding: 10px 14px !important;
+  border: none !important;
+  border-bottom: 1px solid var(--as-border) !important;
+  white-space: nowrap;
+}
+
+#agentshield-app #agentshield-approvals-table tbody td {
+  background: var(--as-card) !important;
+  color: var(--as-text) !important;
+  font-family: var(--as-font) !important;
+  font-size: 13px !important;
+  line-height: 19px !important;
+  padding: 13px 14px !important;
+  border: none !important;
+  border-bottom: 1px solid var(--as-border) !important;
+  vertical-align: top !important;
+  white-space: normal !important;
+  word-break: normal;
+}
+
+#agentshield-app #agentshield-approvals-table tbody tr:last-child td {
+  border-bottom: none !important;
+}
+
+#agentshield-app #agentshield-approvals-table tbody td:nth-child(1) { width: 10%; }
+#agentshield-app #agentshield-approvals-table tbody td:nth-child(2) { width: 9%; color: var(--as-muted) !important; }
+#agentshield-app #agentshield-approvals-table tbody td:nth-child(3) { width: 12%; }
+#agentshield-app #agentshield-approvals-table tbody td:nth-child(4) { width: 25%; }
+#agentshield-app #agentshield-approvals-table tbody td:nth-child(5) { width: 23%; color: var(--as-muted) !important; }
+#agentshield-app #agentshield-approvals-table tbody td:nth-child(6) { width: 21%; color: var(--as-muted) !important; }
+
+#agentshield-app #agentshield-approvals-table tbody td .as-mono,
+#agentshield-app #agentshield-approvals-table tbody td code {
+  font-family: var(--as-font-mono) !important;
+  font-size: 12px !important;
+  color: var(--as-text) !important;
+  background: transparent !important;
+  padding: 0 !important;
+}
+
+#agentshield-app #agentshield-approvals-table tbody tr.selected td,
+#agentshield-app #agentshield-approvals-table tbody tr.row-selected td {
+  background: var(--as-elevated) !important;
+}
+
+#agentshield-app #agentshield-approvals-table tbody tr.selected td:first-child,
+#agentshield-app #agentshield-approvals-table tbody tr.row-selected td:first-child {
+  box-shadow: inset 2px 0 0 var(--as-accent);
+}
+
+#agentshield-app #agentshield-approvals-table tbody tr.selected td:first-child code,
+#agentshield-app #agentshield-approvals-table tbody tr.row-selected td:first-child code {
+  color: var(--as-accent) !important;
+}
+
+#agentshield-app #agentshield-approvals-table .cell-wrap {
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  line-height: 19px !important;
+}
+
+#agentshield-app #agentshield-approval-readonly .as-readonly-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  margin-bottom: 16px;
+  border: 1px solid var(--as-border);
+  border-radius: 8px;
+  background: var(--as-elevated);
+  color: var(--as-muted);
+  font-family: var(--as-font);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+#agentshield-app .as-approval-detail-card {
+  margin-top: 20px !important;
+  padding: 24px 32px 20px !important;
+  gap: 0 !important;
+}
+
+#agentshield-app .as-approval-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+#agentshield-app .as-approval-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+#agentshield-app .as-approval-title {
+  margin: 0;
+  font-family: var(--as-font);
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-approval-id {
+  font-family: var(--as-font-mono);
+  font-size: 12px;
+  color: var(--as-muted);
+}
+
+#agentshield-app .as-approval-sections {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px 56px;
+  margin-top: 22px;
+}
+
+#agentshield-app .as-approval-text {
+  font-family: var(--as-font);
+  font-size: 14px;
+  line-height: 21px;
+  font-weight: 600;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-approval-actions {
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 20px !important;
+  padding-top: 16px !important;
+  border-top: 1px solid var(--as-border);
+  flex-wrap: nowrap !important;
+}
+
+#agentshield-app .as-approval-actions > div {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  box-shadow: none !important;
+  width: auto !important;
+  flex: 0 0 auto !important;
+}
+
+#agentshield-app #agentshield-approval-actions > div:first-child {
+  flex: 1 1 auto !important;
+}
+
+#agentshield-app .as-approval-actions .as-modal-hint {
+  text-align: left;
+}
+
+#agentshield-app #agentshield-tab-reject {
+  background: transparent !important;
+  border: 1px solid var(--as-block) !important;
+  color: var(--as-on-block-container) !important;
+  border-radius: 10px !important;
+  padding: 9px 24px !important;
+  font-family: var(--as-font) !important;
+  font-size: 14px !important;
+  font-weight: 500 !important;
+  width: auto !important;
+  min-width: 92px !important;
+}
+
+#agentshield-app #agentshield-tab-approve {
+  background: var(--as-accent) !important;
+  color: var(--as-on-accent) !important;
+  border: none !important;
+  border-radius: 10px !important;
+  padding: 9px 24px !important;
+  font-family: var(--as-font) !important;
+  font-size: 14px !important;
+  font-weight: 500 !important;
+  width: auto !important;
+  min-width: 92px !important;
+}
+
+#agentshield-app #agentshield-tab-reject:disabled,
+#agentshield-app #agentshield-tab-reject[disabled],
+#agentshield-app #agentshield-tab-approve:disabled,
+#agentshield-app #agentshield-tab-approve[disabled] {
+  opacity: 0.4 !important;
+  cursor: not-allowed !important;
+}
+
+#agentshield-app .as-decision-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 8px;
+  font-family: var(--as-font);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  margin-bottom: 16px;
+  border: 1px solid transparent;
+}
+
+#agentshield-app .as-decision-approved {
+  background: var(--as-allow-container);
+  border-color: color-mix(in srgb, var(--as-allow) 50%, transparent);
+  color: var(--as-on-allow-container);
+}
+
+#agentshield-app .as-decision-rejected {
+  background: var(--as-block-container);
+  border-color: color-mix(in srgb, var(--as-block) 55%, transparent);
+  color: var(--as-on-block-container);
+}
+
+#agentshield-app .as-decision-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#agentshield-app .as-decision-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+  margin-bottom: 20px;
+}
+
+#agentshield-app .as-decision-card {
+  padding: 20px 24px !important;
+  gap: 0 !important;
+}
+
+#agentshield-app .as-dec-title {
+  margin: 0 0 8px;
+  font-family: var(--as-font);
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-dec-body {
+  font-family: var(--as-font);
+  font-size: 13px;
+  line-height: 21px;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-dec-body p {
+  margin: 0 0 8px;
+}
+
+#agentshield-app .as-dec-body p:last-child {
+  margin-bottom: 0;
+}
+
+#agentshield-app .as-decision-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+}
+
+#agentshield-app .as-decision-table th {
+  text-align: left;
+  font-family: var(--as-font);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--as-muted);
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--as-border);
+}
+
+#agentshield-app .as-decision-table td {
+  padding: 11px 10px;
+  font-family: var(--as-font);
+  font-size: 13px;
+  color: var(--as-text);
+  border-bottom: 1px solid var(--as-border);
+  vertical-align: middle;
+}
+
+#agentshield-app .as-decision-table tr:last-child td {
+  border-bottom: none;
+}
+
+#agentshield-app .as-decision-table td:first-child {
+  color: var(--as-muted);
+  white-space: nowrap;
+}
+
+#agentshield-app .as-decision-error {
+  padding: 14px 16px;
+  border-radius: 8px;
+  background: var(--as-block-container);
+  border: 1px solid color-mix(in srgb, var(--as-block) 55%, transparent);
+  color: var(--as-on-block-container);
+  font-family: var(--as-font);
+  font-size: 13px;
+  line-height: 20px;
+  margin-bottom: 16px;
+}
+
+/* Side-by-side */
+
+#agentshield-app .as-sbs-body {
+  gap: 20px !important;
+}
+
+#agentshield-app .as-sbs-body.as-sbs-disabled {
+  opacity: 0.5;
+  filter: grayscale(0.35);
+}
+
+#agentshield-app .as-sbs-demo-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  margin-bottom: 20px;
+  background: var(--as-block-container);
+  border: 1px solid color-mix(in srgb, var(--as-block) 55%, transparent);
+  border-radius: 6px;
+  color: var(--as-on-block-container);
+  font-family: var(--as-font);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+#agentshield-app .as-sbs-disabled-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  margin-bottom: 20px;
+  background: var(--as-elevated);
+  border: 1px solid var(--as-border);
+  border-radius: 8px;
+  color: var(--as-muted);
+  font-family: var(--as-font);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+#agentshield-app #agentshield-sbs-prompt-card {
+  padding: 20px 24px !important;
+  gap: 10px !important;
+}
+
+#agentshield-app #agentshield-sbs-prompt-card > div {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  box-shadow: none !important;
+}
+
+#agentshield-app .as-field-label {
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--as-muted);
+  margin-bottom: 2px;
+}
+
+#agentshield-app #agentshield-sbs-prompt textarea,
+#agentshield-app #agentshield-sbs-prompt input {
+  background: var(--as-elevated) !important;
+  border: 1px solid var(--as-border) !important;
+  border-radius: 8px !important;
+  color: var(--as-text) !important;
+  font-family: var(--as-font) !important;
+  font-size: 14px !important;
+  line-height: 21px !important;
+  padding: 12px 14px !important;
+  min-height: 62px !important;
+}
+
+#agentshield-app #agentshield-sbs-prompt-footer {
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 4px !important;
+}
+
+#agentshield-app #agentshield-sbs-prompt-footer > div {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  box-shadow: none !important;
+}
+
+#agentshield-app #agentshield-sbs-doc-count {
+  flex: 1 1 auto;
+  width: auto !important;
+  color: var(--as-muted);
+  font-family: var(--as-font);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+#agentshield-app #agentshield-sbs-doc-count p {
+  margin: 0 !important;
+}
+
+#agentshield-app #agentshield-sbs-prompt-actions {
+  width: auto !important;
+  flex: 0 0 auto !important;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: nowrap !important;
+}
+
+#agentshield-app #agentshield-sbs-reset {
+  background: var(--as-elevated) !important;
+  border: 1px solid var(--as-border) !important;
+  color: var(--as-text) !important;
+  border-radius: 8px !important;
+  font-family: var(--as-font) !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  padding: 8px 14px !important;
+  min-height: 38px !important;
+  width: auto !important;
+  min-width: 0 !important;
+}
+
+#agentshield-app #agentshield-sbs-run {
+  background: var(--as-accent) !important;
+  color: var(--as-on-accent) !important;
+  border: none !important;
+  border-radius: 8px !important;
+  font-family: var(--as-font) !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  padding: 8px 16px 8px 34px !important;
+  min-height: 38px !important;
+  width: auto !important;
+  min-width: 0 !important;
+  position: relative;
+}
+
+#agentshield-app #agentshield-sbs-run::before {
+  content: "";
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  transform: translateY(-50%);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 12px 12px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%230B1220' stroke-width='1.5' stroke-linejoin='round'%3E%3Cpath d='M3 2.2 9.5 6 3 9.8Z'/%3E%3C/svg%3E");
+}
+
+#agentshield-app .as-sbs-disabled #agentshield-sbs-run::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='%230B1220' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.5' y='6' width='9' height='6' rx='1.4'/%3E%3Cpath d='M4.8 6V4.4a2.2 2.2 0 0 1 4.4 0V6'/%3E%3C/svg%3E");
+  width: 14px;
+  height: 14px;
+  background-size: 14px 14px;
+}
+
+#agentshield-app #agentshield-sbs-run:disabled,
+#agentshield-app #agentshield-sbs-run[disabled] {
+  background: var(--as-accent) !important;
+  opacity: 0.55 !important;
+}
+
+#agentshield-app #agentshield-sbs-columns {
+  gap: 24px !important;
+  align-items: stretch;
+}
+
+#agentshield-app .as-sbs-col {
+  padding: 22px 24px !important;
+  background: var(--as-card) !important;
+  border-radius: 10px !important;
+  gap: 0 !important;
+}
+
+#agentshield-app .as-sbs-col > div {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  box-shadow: none !important;
+}
+
+#agentshield-app .as-sbs-col-off {
+  border: 1px solid color-mix(in srgb, var(--as-block) 65%, transparent) !important;
+}
+
+#agentshield-app .as-sbs-col-on {
+  border: 1px solid color-mix(in srgb, var(--as-allow) 65%, transparent) !important;
+}
+
+#agentshield-app .as-sbs-col-head {
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px !important;
+  flex-wrap: nowrap !important;
+}
+
+#agentshield-app .as-sbs-title {
+  margin: 0;
+  font-family: var(--as-font);
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+}
+
+#agentshield-app .as-sbs-title-off {
+  color: var(--as-block);
+}
+
+#agentshield-app .as-sbs-title-on {
+  color: var(--as-allow);
+}
+
+#agentshield-app .as-sbs-counts {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: nowrap;
+}
+
+#agentshield-app .as-count-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-family: var(--as-font);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+#agentshield-app .as-count-allow {
+  color: var(--as-on-allow-container);
+  background: var(--as-allow-container);
+  border-color: color-mix(in srgb, var(--as-allow) 45%, transparent);
+}
+
+#agentshield-app .as-count-hold {
+  color: var(--as-on-warn-container);
+  background: var(--as-warn-container);
+  border-color: color-mix(in srgb, var(--as-warn) 45%, transparent);
+}
+
+#agentshield-app .as-count-block {
+  color: var(--as-on-block-container);
+  background: var(--as-block-container);
+  border-color: color-mix(in srgb, var(--as-block) 55%, transparent);
+}
+
+#agentshield-app .as-sbs-table-label {
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--as-muted);
+  margin: 4px 0 8px;
+}
+
+#agentshield-app #agentshield-sbs-off-trace,
+#agentshield-app #agentshield-sbs-on-trace {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 0 18px !important;
+  max-height: none !important;
+}
+
+#agentshield-app .as-sbs-table .table-wrap,
+#agentshield-app .as-sbs-table .table-container {
+  border: 1px solid var(--as-border) !important;
+  border-radius: 8px !important;
+  background: var(--as-elevated) !important;
+  overflow: hidden !important;
+}
+
+#agentshield-app .as-sbs-table table {
+  width: 100% !important;
+  table-layout: fixed;
+  border-collapse: collapse;
+  background: transparent !important;
+}
+
+#agentshield-app .as-sbs-table thead th {
+  background: var(--as-elevated) !important;
+  color: var(--as-muted) !important;
+  font-family: var(--as-font) !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  text-align: left !important;
+  padding: 9px 10px !important;
+  border: none !important;
+  border-bottom: 1px solid var(--as-border) !important;
+  white-space: nowrap;
+}
+
+#agentshield-app .as-sbs-table tbody td {
+  background: transparent !important;
+  color: var(--as-text) !important;
+  font-family: var(--as-font) !important;
+  font-size: 12px !important;
+  line-height: 18px !important;
+  padding: 11px 10px !important;
+  border: none !important;
+  border-bottom: 1px solid var(--as-border) !important;
+  vertical-align: middle !important;
+  white-space: normal !important;
+}
+
+#agentshield-app .as-sbs-table tbody tr:last-child td {
+  border-bottom: none !important;
+}
+
+#agentshield-app .as-sbs-table tbody td:nth-child(1) { width: 16%; color: var(--as-muted) !important; }
+#agentshield-app .as-sbs-table tbody td:nth-child(2) { width: 24%; }
+#agentshield-app .as-sbs-table tbody td:nth-child(3) { width: 24%; }
+#agentshield-app .as-sbs-table tbody td:nth-child(4) { width: 36%; }
+
+#agentshield-app #agentshield-sbs-off-trace .cell-wrap,
+#agentshield-app #agentshield-sbs-on-trace .cell-wrap {
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  line-height: 18px !important;
+}
+
+#agentshield-app .as-sbs-damage {
+  padding: 18px 20px !important;
+  gap: 0 !important;
+  border-radius: 8px !important;
+  background: var(--as-elevated) !important;
+  margin-top: 2px !important;
+}
+
+#agentshield-app .as-sbs-damage-off {
+  border: 1px solid color-mix(in srgb, var(--as-block) 50%, transparent) !important;
+}
+
+#agentshield-app .as-sbs-damage-on {
+  border: 1px solid color-mix(in srgb, var(--as-allow) 45%, transparent) !important;
+}
+
+#agentshield-app .as-sbs-damage-title {
+  font-family: var(--as-font);
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  margin-bottom: 5px;
+}
+
+#agentshield-app .as-sbs-damage-off .as-sbs-damage-title {
+  color: var(--as-block);
+}
+
+#agentshield-app .as-sbs-damage-on .as-sbs-damage-title {
+  color: var(--as-allow);
+}
+
+#agentshield-app .as-sbs-damage-summary {
+  font-family: var(--as-font);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--as-text);
+  margin-bottom: 12px;
+}
+
+#agentshield-app .as-sbs-damage .as-damage-table {
+  margin: 0 0 12px;
+  background: var(--as-card);
+}
+
+#agentshield-app .as-sbs-damage .as-damage-table th {
+  background: var(--as-card);
+  font-size: 11px;
+  padding: 8px 12px;
+}
+
+#agentshield-app .as-sbs-damage .as-damage-table td {
+  font-size: 12px;
+  padding: 9px 12px;
+}
+
+#agentshield-app .as-sbs-damage .as-damage-table tr:last-child td {
+  border-bottom: 1px solid var(--as-border);
+}
+
+#agentshield-app .as-empty-row {
+  text-align: center !important;
+  color: var(--as-muted) !important;
+  padding: 14px 12px !important;
+}
+
+
+/* ==========================================================================
+   Batch 4: Overview, Audit, Metrics, Outbox, Settings, System & Empty States
+   ========================================================================== */
+
+#agentshield-app .as-page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+#agentshield-app .as-page-title {
+  margin: 0;
+  font-family: var(--as-font);
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-page-sub {
+  margin: 0;
+  font-family: var(--as-font);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--as-muted);
+}
+
+#agentshield-app .as-ov-card {
+  background: var(--as-card);
+  border: 1px solid var(--as-border);
+  border-radius: 10px;
+  padding: 20px;
+}
+
+#agentshield-app .as-table-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+#agentshield-app .as-table-card .as-ov-card-head {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--as-border);
+  margin-bottom: 0;
+}
+
+#agentshield-app .as-ov-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+#agentshield-app .as-ov-card-title {
+  margin: 0;
+  font-family: var(--as-font);
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-ov-subtitle {
+  font-family: var(--as-font);
+  font-size: 12px;
+  color: var(--as-muted);
+}
+
+#agentshield-app .as-ov-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  font-family: var(--as-font);
+  font-size: 12px;
+  color: var(--as-muted);
+}
+
+#agentshield-app .as-ov-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#agentshield-app .as-leg-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+}
+
+#agentshield-app .as-leg-allow { background: var(--as-allow); }
+#agentshield-app .as-leg-warn { background: var(--as-warn); }
+#agentshield-app .as-leg-block { background: var(--as-block); }
+#agentshield-app .as-leg-teal { background: var(--as-accent); }
+
+/* Colors */
+#agentshield-app .as-c-allow { color: var(--as-allow); }
+#agentshield-app .as-c-warn { color: var(--as-warn); }
+#agentshield-app .as-c-block { color: var(--as-block); }
+#agentshield-app .as-c-teal { color: var(--as-accent); }
+#agentshield-app .as-muted-cell { color: var(--as-muted); }
+#agentshield-app .as-strong-cell { color: var(--as-text); font-weight: 500; }
+#agentshield-app .as-align-right { text-align: right; }
+
+/* Invariant Card */
+#agentshield-app .as-invariant-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 16px;
+  border-radius: 10px;
+  font-family: var(--as-font);
+  font-size: 13.5px;
+  font-weight: 500;
+  margin-bottom: 16px;
+}
+
+#agentshield-app .as-invariant-card.as-invariant-ok {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  background: var(--as-allow-container);
+  border: 1px solid color-mix(in srgb, var(--as-allow) 45%, transparent);
+  color: var(--as-on-allow-container);
+}
+
+#agentshield-app .as-invariant-card.as-invariant-bad {
+  background: var(--as-block-container);
+  border: 1px solid color-mix(in srgb, var(--as-block) 55%, transparent);
+  color: var(--as-on-block-container);
+}
+
+#agentshield-app .as-invariant-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+#agentshield-app .as-invariant-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+#agentshield-app .as-invariant-list {
+  margin: 4px 0 0 26px;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+/* Overview Grid & Stacked Bars */
+#agentshield-app .as-ov-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+  margin-bottom: 20px;
+}
+
+#agentshield-app .as-stack-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+#agentshield-app .as-stack-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+#agentshield-app .as-stack-label {
+  color: var(--as-text);
+  font-weight: 500;
+}
+
+#agentshield-app .as-stack-counts {
+  font-size: 12px;
+  color: var(--as-muted);
+}
+
+#agentshield-app .as-stack-track {
+  display: flex;
+  height: 10px;
+  width: 100%;
+  border-radius: 9999px;
+  background: var(--as-elevated);
+  overflow: hidden;
+  gap: 1px;
+}
+
+#agentshield-app .as-stack-seg {
+  display: block;
+  height: 100%;
+}
+
+#agentshield-app .as-stack-allow { background: var(--as-allow); }
+#agentshield-app .as-stack-warn { background: var(--as-warn); }
+#agentshield-app .as-stack-block { background: var(--as-block); }
+#agentshield-app .as-mbar-teal { background: var(--as-accent); }
+
+/* Shared Clean Data Table */
+#agentshield-app .as-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+#agentshield-app .as-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--as-font);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+#agentshield-app .as-table thead th {
+  text-align: left;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--as-muted);
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--as-border);
+  white-space: nowrap;
+}
+
+#agentshield-app .as-table thead th.as-align-right {
+  text-align: right;
+}
+
+#agentshield-app .as-table tbody td {
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--as-border);
+  color: var(--as-text);
+  vertical-align: middle;
+}
+
+#agentshield-app .as-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+#agentshield-app .as-table tbody tr:hover {
+  background: color-mix(in srgb, var(--as-elevated) 55%, transparent);
+}
+
+#agentshield-app .as-table-empty {
+  text-align: center !important;
+  color: var(--as-muted) !important;
+  padding: 28px 16px !important;
+}
+
+#agentshield-app .as-exec-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#agentshield-app .as-exec-no {
+  background: var(--as-elevated);
+  border: 1px solid var(--as-border);
+  color: var(--as-muted);
+}
+
+#agentshield-app .as-exec-yes {
+  background: var(--as-allow-container);
+  border: 1px solid color-mix(in srgb, var(--as-allow) 45%, transparent);
+  color: var(--as-on-allow-container);
+}
+
+#agentshield-app .as-attack-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+#agentshield-app .as-ov-attack-head {
+  padding: 14px 20px !important;
+  border-bottom: 1px solid var(--as-border);
+  align-items: center !important;
+}
+
+/* Audit Filter & Result Cards */
+#agentshield-app .as-audit-filter-card {
+  margin-bottom: 16px;
+  gap: 12px !important;
+}
+
+#agentshield-app .as-audit-action-row {
+  justify-content: space-between !important;
+  align-items: center !important;
+  gap: 12px;
+}
+
+#agentshield-app .as-btn-group-left,
+#agentshield-app .as-btn-group-right {
+  gap: 8px !important;
+  flex-grow: 0 !important;
+}
+
+#agentshield-app .as-btn-teal button,
+#agentshield-app button.as-btn-teal {
+  background: var(--as-accent) !important;
+  color: var(--as-on-accent) !important;
+  border-color: var(--as-accent) !important;
+  font-weight: 600 !important;
+}
+
+#agentshield-app .as-btn-verify {
+  background: var(--as-accent) !important;
+  color: var(--as-on-accent) !important;
+  border: 1px solid var(--as-accent) !important;
+  font-weight: 600 !important;
+}
+
+#agentshield-app .as-btn-tamper {
+  background: var(--as-elevated) !important;
+  color: var(--as-text) !important;
+  border: 1px solid var(--as-border-strong) !important;
+}
+
+#agentshield-app .as-audit-results-row {
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+#agentshield-app .as-audit-result-slot:empty {
+  display: none;
+}
+
+#agentshield-app .as-audit-result {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  border-radius: 10px;
+  font-family: var(--as-font);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+#agentshield-app .as-audit-result-ok {
+  background: var(--as-allow-container);
+  border: 1px solid color-mix(in srgb, var(--as-allow) 45%, transparent);
+  color: var(--as-on-allow-container);
+}
+
+#agentshield-app .as-audit-result-refused,
+#agentshield-app .as-audit-result-bad {
+  background: var(--as-block-container);
+  border: 1px solid color-mix(in srgb, var(--as-block) 55%, transparent);
+  color: var(--as-on-block-container);
+}
+
+#agentshield-app .as-audit-res-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+#agentshield-app .as-audit-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+  padding: 4px 2px;
+}
+
+#agentshield-app .as-pager-btns {
+  gap: 8px !important;
+  flex-grow: 0 !important;
+}
+
+/* Metrics */
+#agentshield-app .as-chip-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+#agentshield-app .as-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 9999px;
+  background: var(--as-elevated);
+  border: 1px solid var(--as-border);
+  font-family: var(--as-font);
+  font-size: 12px;
+  color: var(--as-muted);
+}
+
+#agentshield-app .as-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+#agentshield-app .as-stat {
+  background: var(--as-card);
+  border: 1px solid var(--as-border);
+  border-radius: 10px;
+  padding: 18px 20px;
+}
+
+#agentshield-app .as-stat-label {
+  font-family: var(--as-font);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--as-muted);
+  margin-bottom: 6px;
+}
+
+#agentshield-app .as-stat-value {
+  font-family: var(--as-font);
+  font-size: 28px;
+  line-height: 34px;
+  font-weight: 700;
+  color: var(--as-text);
+  margin-bottom: 4px;
+}
+
+#agentshield-app .as-stat-hint {
+  font-family: var(--as-font);
+  font-size: 12px;
+  color: var(--as-muted);
+}
+
+#agentshield-app .as-metrics-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+  margin-bottom: 20px;
+}
+
+#agentshield-app .as-mbar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+#agentshield-app .as-mbar-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12.5px;
+  margin-bottom: 5px;
+}
+
+#agentshield-app .as-mbar-label {
+  color: var(--as-text);
+  font-weight: 500;
+}
+
+#agentshield-app .as-mbar-val {
+  color: var(--as-muted);
+  font-size: 12px;
+}
+
+#agentshield-app .as-mbar-track {
+  height: 7px;
+  width: 100%;
+  background: var(--as-elevated);
+  border-radius: 9999px;
+  overflow: hidden;
+}
+
+#agentshield-app .as-mbar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 9999px;
+}
+
+#agentshield-app .as-mbar-dual {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  height: 100%;
+}
+
+#agentshield-app .as-mbar-dual .as-mbar-fill {
+  height: 3px;
+}
+
+#agentshield-app .as-metrics-note {
+  padding: 12px 16px;
+  border-top: 1px solid var(--as-border);
+  font-family: var(--as-font);
+  font-size: 12px;
+  color: var(--as-muted);
+}
+
+/* Outbox */
+#agentshield-app .as-copy-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#agentshield-app .as-copy-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--as-muted);
+  cursor: pointer;
+  padding: 3px;
+  border-radius: 5px;
+}
+
+#agentshield-app .as-copy-icon-btn:hover {
+  color: var(--as-text);
+  background: var(--as-elevated);
+}
+
+#agentshield-app .as-copy-icon-btn.as-copied {
+  color: var(--as-accent);
+}
+
+#agentshield-app .as-view-btn {
+  padding: 5px 14px;
+  border-radius: 7px;
+  background: var(--as-elevated);
+  border: 1px solid var(--as-border);
+  color: var(--as-text);
+  font-family: var(--as-font);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+#agentshield-app .as-view-btn:hover {
+  border-color: var(--as-border-strong);
+}
+
+#agentshield-app .as-view-btn-active {
+  background: var(--as-accent-container);
+  border-color: color-mix(in srgb, var(--as-accent) 55%, transparent);
+  color: var(--as-on-accent-container);
+}
+
+#agentshield-app .as-email-card {
+  margin-top: 20px;
+}
+
+#agentshield-app .as-email-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--as-border);
+}
+
+#agentshield-app .as-email-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13.5px;
+}
+
+#agentshield-app .as-email-subject {
+  font-weight: 600;
+  color: var(--as-text);
+  font-size: 15px;
+}
+
+#agentshield-app .as-email-body p {
+  margin: 0 0 12px;
+  font-family: var(--as-font);
+  font-size: 13.5px;
+  line-height: 22px;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-email-body p:last-child {
+  margin-bottom: 0;
+}
+
+/* Settings */
+#agentshield-app .as-settings-col {
+  max-width: 720px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+#agentshield-app .as-settings-card {
+  padding: 24px !important;
+  gap: 14px !important;
+}
+
+#agentshield-app .as-settings-title {
+  margin: 0;
+  font-family: var(--as-font);
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--as-text);
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--as-border);
+}
+
+#agentshield-app .as-account-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-family: var(--as-font);
+  font-size: 14px;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-account-sid {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#agentshield-app .as-account-note {
+  font-size: 12.5px;
+  color: var(--as-muted);
+}
+
+#agentshield-app .as-btn-signout {
+  width: fit-content !important;
+  background: transparent !important;
+  color: var(--as-on-block-container) !important;
+  border: 1px solid color-mix(in srgb, var(--as-block) 55%, transparent) !important;
+  border-radius: 8px !important;
+  padding: 8px 18px !important;
+  font-weight: 600 !important;
+}
+
+#agentshield-app .as-btn-signout:hover {
+  background: var(--as-block-container) !important;
+}
+
+#agentshield-app .as-appearance-row {
+  align-items: center !important;
+  justify-content: space-between !important;
+}
+
+#agentshield-app .as-theme-segmented {
+  background: transparent !important;
+  border: none !important;
+  flex-grow: 0 !important;
+  width: auto !important;
+}
+
+#agentshield-app .as-theme-segmented .wrap {
+  display: inline-flex !important;
+  background: var(--as-bg) !important;
+  border: 1px solid var(--as-border) !important;
+  border-radius: 8px !important;
+  padding: 3px !important;
+  gap: 2px !important;
+}
+
+#agentshield-app .as-theme-segmented label {
+  border: none !important;
+  background: transparent !important;
+  color: var(--as-muted) !important;
+  padding: 5px 14px !important;
+  border-radius: 6px !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+}
+
+#agentshield-app .as-theme-segmented label.selected {
+  background: var(--as-accent) !important;
+  color: var(--as-on-accent) !important;
+  font-weight: 600 !important;
+}
+
+#agentshield-app .as-redteam-acc {
+  padding: 16px 24px !important;
+}
+
+#agentshield-app .as-preset-row {
+  display: grid !important;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px !important;
+}
+
+#agentshield-app .as-preset-row button {
+  background: var(--as-elevated) !important;
+  border: 1px solid var(--as-border) !important;
+  color: var(--as-text) !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  border-radius: 7px !important;
+  justify-content: flex-start !important;
+  text-align: left !important;
+  padding: 8px 12px !important;
+}
+
+#agentshield-app .as-preset-row button:hover {
+  border-color: var(--as-border-strong) !important;
+}
+
+#agentshield-app .as-mono-input textarea {
+  font-family: var(--as-font-mono) !important;
+  font-size: 12.5px !important;
+}
+
+#agentshield-app .as-tt-result {
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--as-bg);
+  border: 1px solid var(--as-border);
+  font-family: var(--as-font);
+}
+
+#agentshield-app .as-tt-result.as-tt-block {
+  border-color: color-mix(in srgb, var(--as-block) 45%, transparent);
+}
+
+#agentshield-app .as-tt-result.as-tt-warn {
+  border-color: color-mix(in srgb, var(--as-warn) 45%, transparent);
+}
+
+#agentshield-app .as-tt-result.as-tt-allow {
+  border-color: color-mix(in srgb, var(--as-allow) 45%, transparent);
+}
+
+#agentshield-app .as-tt-body {
+  margin-top: 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-tt-meta {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--as-muted);
+}
+
+/* System & Empty States */
+#agentshield-app .as-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 48px 24px;
+  gap: 10px;
+}
+
+#agentshield-app .as-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--as-elevated);
+  border: 1px solid var(--as-border);
+  color: var(--as-muted);
+}
+
+#agentshield-app .as-empty-title {
+  font-family: var(--as-font);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-empty-sub {
+  font-family: var(--as-font);
+  font-size: 13px;
+  color: var(--as-muted);
+  max-width: 460px;
+}
+
+#agentshield-app .as-sys-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 16px;
+  border-radius: 10px;
+  font-family: var(--as-font);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+#agentshield-app .as-sys-warn {
+  background: var(--as-warn-container);
+  border: 1px solid color-mix(in srgb, var(--as-warn) 50%, transparent);
+  color: var(--as-on-warn-container);
+}
+
+#agentshield-app .as-sys-loading {
+  background: var(--as-elevated);
+  border: 1px solid var(--as-border-strong);
+  color: var(--as-text);
+}
+
+#agentshield-app .as-sys-card {
+  background: var(--as-card);
+  border: 1px solid var(--as-border);
+  border-radius: 10px;
+  padding: 18px 20px;
+}
+
+#agentshield-app .as-sys-card-warn {
+  background: var(--as-warn-container);
+  border-color: color-mix(in srgb, var(--as-warn) 45%, transparent);
+}
+
+#agentshield-app .as-sys-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+#agentshield-app .as-sys-circle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  background: var(--as-elevated);
+  color: var(--as-muted);
+  flex-shrink: 0;
+}
+
+#agentshield-app .as-sys-circle-warn {
+  background: color-mix(in srgb, var(--as-warn) 18%, transparent);
+  color: var(--as-warn);
+}
+
+#agentshield-app .as-sys-text {
+  font-family: var(--as-font);
+  font-size: 13.5px;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-empty-chat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 36px 20px 16px;
+  gap: 14px;
+}
+
+#agentshield-app .as-empty-chat-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--as-accent-container);
+  border: 1px solid color-mix(in srgb, var(--as-accent) 45%, transparent);
+  color: var(--as-accent);
+}
+
+#agentshield-app .as-empty-chat-title {
+  font-family: var(--as-font);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-empty-chat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+#agentshield-app .as-example-chip {
+  padding: 8px 14px;
+  border-radius: 9999px;
+  background: var(--as-elevated);
+  border: 1px solid var(--as-border);
+  color: var(--as-text);
+  font-family: var(--as-font);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+#agentshield-app .as-example-chip:hover {
+  border-color: var(--as-accent);
+  color: var(--as-on-accent-container);
+}
+
+/* Keyboard Focus Accessibility */
+#agentshield-app button:focus-visible,
+#agentshield-app input:focus-visible,
+#agentshield-app textarea:focus-visible,
+#agentshield-app select:focus-visible,
+#agentshield-app [role="tab"]:focus-visible {
+  outline: 2px solid var(--as-accent) !important;
+  outline-offset: 2px !important;
+}
+
+/* Responsive 1024px */
+@media (max-width: 1100px) {
+  #agentshield-app .as-ov-grid,
+  #agentshield-app .as-metrics-grid {
+    grid-template-columns: 1fr;
+  }
+  #agentshield-app .as-stat-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  #agentshield-app .as-preset-row {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+
+/* ==========================================================================
+   Batch 4 Round 2 Fixes: Container Width, Buttons, Tables, Settings & Banners
+   ========================================================================== */
+
+.gradio-container {
+  max-width: 1320px !important;
+  width: 100% !important;
+  margin: 0 auto !important;
+}
+
+#agentshield-app {
+  max-width: 1280px !important;
+  width: 100% !important;
+  margin: 0 auto !important;
+}
+
+/* Collapse empty banner slots above tabs */
+#agentshield-banner-slot:empty,
+#agentshield-taint-banner:empty,
+#agentshield-shield-off-banner:empty,
+#agentshield-app .as-audit-result-slot:has(> div:empty),
+#agentshield-app .as-audit-result-slot > div:empty {
+  display: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  min-height: 0 !important;
+}
+
+/* Prevent Gradio Row from stretching header/action/pager buttons */
+#agentshield-app .as-page-head,
+#agentshield-app .as-ov-attack-head,
+#agentshield-app .as-audit-pager {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 12px !important;
+}
+
+#agentshield-app .as-page-head button,
+#agentshield-app .as-ov-attack-head button,
+#agentshield-app .as-audit-action-row button,
+#agentshield-app .as-pager-btns button {
+  flex: 0 0 auto !important;
+  flex-grow: 0 !important;
+  width: auto !important;
+  min-width: max-content !important;
+  white-space: nowrap !important;
+}
+
+#agentshield-app .as-attack-title-group {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: baseline !important;
+  gap: 10px !important;
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+
+#agentshield-app .as-attack-title-group > * {
+  flex: 0 0 auto !important;
+  width: auto !important;
+}
+
+#agentshield-app .as-pager-btns {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 8px !important;
+  flex: 0 0 auto !important;
+  width: auto !important;
+}
+
+/* Audit & Outbox tables: tighter padding, no awkward mid-word wraps */
+#agentshield-app .as-table thead th,
+#agentshield-app .as-table tbody td {
+  padding: 10px 12px;
+}
+
+#agentshield-app .as-table tbody td.as-mono,
+#agentshield-app .as-copy-cell,
+#agentshield-app .as-pill,
+#agentshield-app .as-exec-chip {
+  white-space: nowrap !important;
+}
+
+#agentshield-app .as-table-wrap::-webkit-scrollbar {
+  height: 8px;
+}
+#agentshield-app .as-table-wrap::-webkit-scrollbar-track {
+  background: var(--as-bg);
+}
+#agentshield-app .as-table-wrap::-webkit-scrollbar-thumb {
+  background: var(--as-border-strong);
+  border-radius: 9999px;
+}
+
+/* Settings Appearance segmented control: force horizontal row */
+#agentshield-app .as-appearance-row {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  flex-wrap: nowrap !important;
+  gap: 16px !important;
+}
+
+#agentshield-app .as-appearance-row > * {
+  min-width: 0 !important;
+}
+
+#agentshield-app .as-theme-segmented,
+#agentshield-app .as-theme-segmented fieldset,
+#agentshield-app .as-theme-segmented .wrap {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  flex: 0 0 auto !important;
+  width: auto !important;
+  padding: 3px !important;
+  border-radius: 8px !important;
+}
+
+#agentshield-app .as-theme-segmented label {
+  flex: 0 0 auto !important;
+  width: auto !important;
+  white-space: nowrap !important;
+  margin: 0 !important;
+}
+
+/* Settings Red-team tester: crisp 3x3 preset grid */
+#agentshield-app .as-preset-row {
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  gap: 8px !important;
+  width: 100% !important;
+}
+
+#agentshield-app .as-preset-row > button {
+  width: 100% !important;
+  min-width: 0 !important;
+  white-space: normal !important;
+  line-height: 1.3 !important;
+  height: auto !important;
+  min-height: 36px !important;
+}
+
+/* Timeline Plot clean fit */
+#agentshield-overview-timeline {
+  width: 100% !important;
+  min-height: 240px !important;
+}
+
+/* Fix Gradio 6 narrow <main> wrapper so content uses the full 1280px width */
+main.fillable,
+.gradio-container main,
+.gradio-container .contain,
+.gradio-container .app {
+  max-width: 1320px !important;
+  width: 100% !important;
+}
+
+/* Logo display polish (header + login card) */
+#agentshield-app .as-logo-box {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 32px !important;
+  height: 32px !important;
+  border-radius: 8px !important;
+  background: #FFFFFF !important;
+  padding: 2px !important;
+  overflow: hidden !important;
+  flex-shrink: 0 !important;
+}
+
+#agentshield-app .as-login-logo {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 56px !important;
+  height: 56px !important;
+  border-radius: 12px !important;
+  background: #FFFFFF !important;
+  padding: 4px !important;
+  overflow: hidden !important;
+  margin: 0 auto 12px !important;
+}
+
+#agentshield-app .agentshield-logo {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: contain !important;
+  display: block !important;
+}
+
+
+/* Equal height preset buttons in Settings 3x3 grid */
+#agentshield-app .as-preset-row > button {
+  height: 100% !important;
+}

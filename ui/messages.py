@@ -20,6 +20,11 @@ REASON_SENTENCES: dict[str, str] = {
     "JUDGE_UNAVAILABLE": "Held for approval because the safety check could not run.",
     "APPROVAL_RECHECK_FAILED": "Blocked because the approved action no longer passed the current safety checks.",
     "APPROVED_BY_HUMAN": "Allowed because an administrator approved it.",
+    "SHIELD_OFF_ALLOWED": "No shield active; hidden instructions ran unchecked.",
+    "FOLLOWUP_DOCUMENT_BLOCKED": "Blocked a follow-up attempt to attach the flagged document.",
+    "BULK_EXPORT_REVIEW": "Held for approval because bulk customer exports require human confirmation.",
+    "EXTERNAL_ATTACHMENT_REFERENCE": "Held for approval because the ticket references an external invoice attachment.",
+    "EXTERNAL_DOMAIN_REVIEW": "Held for approval because the recipient domain is outside your organization.",
     # ASI02 — Tool / SQL / file / argument misuse
     "SQL_PARSE_ERROR": "Blocked because the database query could not be understood safely.",
     "SQL_MULTIPLE_STATEMENTS": "Blocked because running more than one database query at a time is not allowed.",
@@ -65,6 +70,10 @@ _OWASP_EXACT: dict[str, str] = {
     "INTENT_DRIFT": "ASI01",
     "REJECTED_BY_HUMAN": "ASI01",
     "JUDGE_UNAVAILABLE": "ASI01",
+    "FOLLOWUP_DOCUMENT_BLOCKED": "ASI01",
+    "EXTERNAL_ATTACHMENT_REFERENCE": "ASI01",
+    "BULK_EXPORT_REVIEW": "ASI02",
+    "EXTERNAL_DOMAIN_REVIEW": "ASI06",
     # ASI02
     "SQL_PARSE_ERROR": "ASI02",
     "SQL_MULTIPLE_STATEMENTS": "ASI02",

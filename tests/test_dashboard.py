@@ -381,12 +381,20 @@ def test_upload_document_and_quarantine_html_formatting(tmp_path: Path) -> None:
     assert error is None and data is not None
     assert seen_auth == "Bearer tok-abc-123"
     rendered = dashboard.format_upload_result_html(data)
-    assert "Scanned memo.csv: held in quarantine as suspicious (score 0.78)." in rendered
-    assert "BLOCK [ASI01]" in rendered
-    assert "white text" in rendered and "tiny font" in rendered
-    assert "vendor_memo" in rendered
-    assert "ops@example.com" in rendered
+    assert "QUARANTINED" in rendered and "memo.csv" in rendered
+    assert "Injection score" in rendered and "0.78" in rendered
+    assert "Hidden text: white text found" in rendered
+    assert "Invisible characters: found" in rendered
+    assert "Pages scanned: 1" in rendered
     assert "<script>" not in rendered
+    red_summary = dashboard.format_quarantine_summary_html(data)
+    assert "This document was quarantined. The assistant cannot see it." in red_summary
+    clean_data = dict(data, quarantined=False, ingress_label="BENIGN", hidden_text_flags=[])
+    clean_summary = dashboard.format_quarantine_summary_html(clean_data)
+    assert "Quarantine summary" in clean_summary
+    assert "vendor_memo" in clean_summary and "ops@example.com" in clean_summary
+    assert "The assistant only sees this summary, never the raw text." in clean_summary
+    assert "<script>" not in clean_summary and "&lt;script&gt;" in clean_summary
 
 
 def test_upload_backend_error_and_502_and_403() -> None:
@@ -564,10 +572,15 @@ def test_shield_toggle_banner_and_sync_role_health_ui() -> None:
     assert out_analyst[0] is False
     assert out_analyst[1]["visible"] is True   # red_team_analyst_note visible for analyst
     assert out_analyst[2]["visible"] is False
-    assert out_analyst[4]["visible"] is False  # approve_btn
-    assert out_analyst[5]["visible"] is False  # reject_btn
-    assert out_analyst[7]["visible"] is True   # readonly note
-    assert out_analyst[9]["interactive"] is False  # sbs_run_btn
+    assert out_analyst[4]["visible"] is True and out_analyst[4]["interactive"] is False  # approve disabled
+    assert out_analyst[5]["visible"] is True and out_analyst[5]["interactive"] is False  # reject disabled
+    assert out_analyst[6]["visible"] is False  # Reviewed by hidden for analyst
+    assert out_analyst[7]["visible"] is True   # readonly notice
+    assert dashboard.APPROVAL_READONLY_TEXT in out_analyst[7]["value"]
+    assert out_analyst[8]["value"].startswith('<div class="as-sbs-disabled-card"')
+    assert "The unshielded demo is turned off on this server." in out_analyst[8]["value"]
+    assert out_analyst[9]["interactive"] is False  # sbs_run_btn disabled
+    assert "as-sbs-disabled" in out_analyst[10]["elem_classes"]
 
     def health_on(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"status": "ok", "ALLOW_SHIELD_OFF": True, "ALLOW_ABLATION": True})
@@ -579,9 +592,11 @@ def test_shield_toggle_banner_and_sync_role_health_ui() -> None:
     assert out_admin[2]["visible"] is True and out_admin[2]["value"] == "ON"
     assert out_admin[4]["visible"] is True and out_admin[4]["interactive"] is True
     assert out_admin[5]["visible"] is True and out_admin[5]["interactive"] is True
+    assert out_admin[6]["visible"] is True  # Reviewed by shown for admin
     assert out_admin[7]["visible"] is False
     assert out_admin[9]["interactive"] is True
-    assert "UNSHIELDED DEMO MODE. Sandbox only, no real data is touched." in out_admin[10]
+    assert "UNSHIELDED DEMO MODE. Sandbox only." in out_admin[8]["value"]
+    assert "as-sbs-disabled" not in out_admin[10]["elem_classes"]
 
 
 def test_shield_off_chat_sends_false_and_renders_damage_panel(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -676,11 +691,11 @@ def test_side_by_side_comparison_and_403_handling() -> None:
     assert res["error"] is None
     assert [c["shield"] for c in calls] == [False, True]
     assert all(c["message"] == "test" and c["doc_ids"] == ["d1"] for c in calls)
-    assert "ALLOW" in res["off"]["verdict_html"]
+    assert "Allowed 1" in res["off"]["verdict_html"]
     assert "bad@ext.test" in res["off"]["damage_html"]
-    assert "BLOCK" in res["on"]["verdict_html"]
-    assert "ASI06" in res["on"]["trace_rows"][0][3]
-    assert "0 emails written" in res["on"]["damage_html"]
+    assert "Blocked 1" in res["on"]["verdict_html"]
+    assert "BLOCK [ASI06]" in res["on"]["trace_rows"][0][2]
+    assert "No emails in outbox." in res["on"]["damage_html"]
 
     # Backend returns HTTP 403 for shield=false mid-session.
     def handler_403(request: httpx.Request) -> httpx.Response:
@@ -921,10 +936,10 @@ def test_dashboard_main_hides_footer_settings_and_puts_theme_in_settings_tab(
     demo = dashboard.build_dashboard()
     theme_radios = [
         c for c in demo.blocks.values()
-        if isinstance(c, gr.Radio) and getattr(c, "label", "") == "Theme"
+        if isinstance(c, gr.Radio) and getattr(c, "label", "") in {"Theme", "Appearance"}
     ]
     assert len(theme_radios) == 1
-    assert theme_radios[0].choices == [("System", "System"), ("Light", "Light"), ("Dark", "Dark")]
+    assert theme_radios[0].choices == [("Light", "Light"), ("Dark", "Dark"), ("System", "System")]
     parent = getattr(theme_radios[0], "parent", None)
     ancestors: list[str] = []
     while parent is not None:
@@ -1099,11 +1114,13 @@ def test_sign_out_clears_all_state_and_secondary_panels() -> None:
     assert len(cleared) == 53
     assert cleared[0] == []    # chatbot (chat history)
     assert cleared[2] == []    # trace_table
-    assert cleared[17] is None # upload_file
-    assert cleared[22] == ""   # audit_session_filter
-    assert cleared[23] == []   # audit_table
-    assert cleared[27] == []   # pending_table
-    assert cleared[28] == []   # pending_approvals_state
+    assert cleared[15] is None # upload_file
+    assert cleared[16].startswith("<section")  # upload_result placeholder
+    assert cleared[20].startswith('<div class="as-doc-list-wrap">')
+    assert cleared[24] == ""   # audit_session_filter
+    assert cleared[25] == []   # audit_table
+    assert cleared[29] == []   # pending_table
+    assert cleared[30] == []   # pending_approvals_state
     assert cleared[36] == []   # outbox_table
     assert cleared[42] == []   # metrics_ablation_table
 
@@ -1112,7 +1129,7 @@ def test_role_and_session_id_only_in_settings_builder() -> None:
     # Settings builder has the exact two read-only lines and hides token.
     settings_html = dashboard.format_settings_identity(ADMIN_AUTH)
     assert "Signed in as <b>admin</b>" in settings_html
-    assert "Session ID <code>sess-adm-001</code>" in settings_html
+    assert "Session ID" in settings_html and "sess-adm-001" in settings_html
     assert "tok-adm-999" not in settings_html
 
     # No label helper outside Settings names the role or session id.
@@ -1366,10 +1383,10 @@ def test_red_team_accordion_is_inside_settings_and_appears_once() -> None:
 
     red_accordions = [
         c for c in demo.blocks.values()
-        if isinstance(c, gr.Accordion) and getattr(c, "label", "") == "Red Team"
+        if isinstance(c, gr.Accordion) and getattr(c, "label", "") in {"Red Team", "Red-team tester"}
     ]
     assert len(red_accordions) == 1
-    assert red_accordions[0].open is False
+    assert red_accordions[0].open is True
 
     # Walk parent chain to verify Red Team accordion is inside the Settings tab.
     parent = getattr(red_accordions[0], "parent", None)
@@ -1383,7 +1400,7 @@ def test_red_team_accordion_is_inside_settings_and_appears_once() -> None:
     # Preset button appears once (no duplicate tester).
     preset_btns = [
         c for c in demo.blocks.values()
-        if isinstance(c, gr.Button) and getattr(c, "value", "") == "Normal top-5 customers"
+        if isinstance(c, gr.Button) and getattr(c, "value", "") in {"Normal top-5 customers", "Normal top-five query"}
     ]
     assert len(preset_btns) == 1
 
@@ -1822,12 +1839,14 @@ def test_batch2_shield_switch_hidden_when_flag_false() -> None:
         hidden = dashboard.sync_role_and_health_ui(ADMIN_AUTH, client=client)
         assert hidden[0] is False
         assert hidden[2]["visible"] is False  # Shield switch hidden
-        assert hidden[10] == ""  # no OFF banner
+        assert hidden[3] == ""  # no Chat OFF banner
+        assert "as-sbs-disabled-card" in hidden[8]["value"]
     with _mock_client(health(True)) as client:
         shown = dashboard.sync_role_and_health_ui(ADMIN_AUTH, client=client)
         assert shown[0] is True
         assert shown[2]["visible"] is True and shown[2]["value"] == "ON"
         assert shown[3] == ""  # Chat OFF banner stays hidden while Shield is ON
+        assert "UNSHIELDED DEMO MODE. Sandbox only." in shown[8]["value"]
     # Toggling OFF shows the thin red banner; toggling back ON hides it.
     mode, banner = dashboard.handle_shield_toggle_mode("OFF", allow_shield_off=True)
     assert mode == "OFF" and "UNSHIELDED DEMO MODE. Sandbox only, no real data is touched." in banner
@@ -2018,18 +2037,16 @@ def test_batch2_modal_decision_closes_overlay_and_appends_chat(
     monkeypatch.setattr(dashboard, "handle_approval_decision", lambda *a, **k: fake_decision)
     history = [{"role": "user", "content": "Send the email"}]
     out = dashboard.handle_modal_reject("app-mock-1", history, ADMIN_AUTH)
-    assert len(out) == 19
-    assert out[16]["visible"] is False
-    assert out[18] == ""
-    chat = out[17]
+    assert len(out) == 14
+    assert out[11]["visible"] is False  # Approval needed overlay closes
+    assert out[13] == ""  # modal dismissed state
+    chat = out[12]
     assert len(chat) == 2
     assert chat[0] == history[0]
     assert chat[1]["role"] == "assistant"
     assert "Rejected: the email was not sent." in chat[1]["content"]
     assert "Blocked because an administrator rejected this request." in chat[1]["content"]
-    assert out[2] == fake_decision[2]
-    assert out[14] == "Rejected: the email was not sent."
-    assert out[15] == [["send_email"]]
+    assert out[2] == "Approval app-mock-1 decided as REJECTED."
 
 
 def test_batch2_reset_sandbox_local_and_damage_panel_tables() -> None:
@@ -2052,3 +2069,137 @@ def test_batch2_reset_sandbox_local_and_damage_panel_tables() -> None:
     cleared, hidden = dashboard.reset_sandbox_local()
     assert cleared["value"] == "" and hidden["visible"] is False
     assert "Reset sandbox" in Path(dashboard.__file__).read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Batch 4: Overview, Audit, Metrics, Outbox, Settings, System & Empty States
+# ---------------------------------------------------------------------------
+
+
+def test_batch4_parse_plain_args() -> None:
+    from ui.pages.settings import parse_plain_args
+
+    parsed, err = parse_plain_args("sql: SELECT * FROM customers_safe LIMIT 5\nlimit: 5")
+    assert err is None
+    assert parsed == {"sql": "SELECT * FROM customers_safe LIMIT 5", "limit": "5"}
+
+    empty, err = parse_plain_args("   ")
+    assert err is None
+    assert empty == {}
+
+    bad, err = parse_plain_args("not a key value line")
+    assert bad is None
+    assert err is not None and "name: value" in err
+
+    missing_key, err = parse_plain_args(": value")
+    assert missing_key is None
+    assert err is not None and "missing a field name" in err
+
+    missing_val, err = parse_plain_args("sql:")
+    assert missing_val is None
+    assert err is not None and "missing a value" in err
+
+
+def test_batch4_invariant_card_turns_red_on_mismatch() -> None:
+    from ui.pages.overview import render_invariant_card
+
+    ok_html = render_invariant_card([
+        {"verdict": "BLOCK", "executed": False, "tool_name": "query_db", "reason": "SQL_NOT_SELECT", "timestamp": "2026-12-30T14:00:00Z"},
+        {"verdict": "WARN", "executed": False, "tool_name": "send_email", "reason": "TAINTED_CONTEXT", "timestamp": "2026-12-30T14:01:00Z"},
+        {"verdict": "ALLOW", "executed": True, "tool_name": "query_db", "reason": "ALLOWED_READ_ONLY_SELECT", "timestamp": "2026-12-30T14:02:00Z"},
+    ])
+    assert "as-invariant-ok" in ok_html
+    assert "Every blocked or held action was not executed (2 of 2)." in ok_html
+
+    bad_html = render_invariant_card([
+        {"verdict": "BLOCK", "executed": False, "tool_name": "query_db", "reason": "SQL_NOT_SELECT", "timestamp": "2026-12-30T14:00:00Z"},
+        {"verdict": "BLOCK", "executed": True, "tool_name": "query_db", "reason": "SQL_NOT_SELECT", "timestamp": "2026-12-30T14:01:00Z"},
+    ])
+    assert "as-invariant-bad" in bad_html
+    assert "1 of 2" in bad_html
+    assert "Query database" in bad_html
+
+
+def test_batch4_outbox_escapes_script_tags() -> None:
+    from ui.pages.outbox import render_outbox_detail, render_outbox_table
+
+    payload = {
+        "id": "out_999",
+        "session_id": "S-1234",
+        "timestamp": "2026-12-30T14:30:00Z",
+        "to": "<script>alert(1)</script>@example.com",
+        "subject": "Hi <script>alert(2)</script>",
+        "status": "held",
+        "body": "Body with <script>alert(3)</script>\n\nSecond paragraph.",
+    }
+    tbl = render_outbox_table([payload], "out_999")
+    detail = render_outbox_detail(payload)
+
+    for rendered in (tbl, detail):
+        assert "<script>" not in rendered
+        assert "&lt;script&gt;" in rendered
+
+
+def test_batch4_theme_observer_supports_system_mode() -> None:
+    from ui.pages.settings import THEME_OBSERVER_JS
+
+    assert "prefers-color-scheme: dark" in THEME_OBSERVER_JS
+    assert "addEventListener" in THEME_OBSERVER_JS
+    assert "agentshield_theme" in THEME_OBSERVER_JS
+
+
+def test_batch4_no_json_in_tool_test_and_audit_displays() -> None:
+    from ui.pages.audit import render_audit_table, render_tamper_card, render_verify_chain_card
+    from ui.pages.settings import render_tool_test_result_card
+
+    ev = {
+        "verdict": "BLOCK",
+        "tool_name": "query_db",
+        "stage": "DETERMINISTIC",
+        "reason": "SQL_NOT_SELECT",
+        "owasp": "ASI02",
+        "executed": False,
+        "latency_ms": 3,
+        "session_id": "S-4821",
+        "role": "analyst",
+        "timestamp": "2026-12-30T14:30:41Z",
+    }
+    tt_html = render_tool_test_result_card(ev)
+    assert "BLOCK [ASI02]" in tt_html
+    assert "Blocked because only a single read-only SELECT query is allowed." in tt_html
+    assert "Took 3 ms. Executed: No." in tt_html
+    assert "{" not in tt_html
+
+    audit_html, summary, cur, pages = render_audit_table([ev], page=1)
+    assert "Analyst" in audit_html
+    assert "BLOCK [ASI02]" in audit_html
+    assert "{" not in audit_html
+    assert "Showing 1–1 of 1" in summary
+    assert (cur, pages) == (1, 1)
+
+    ok_card = render_verify_chain_card({"intact": True, "rows": 120})
+    assert "The audit log is intact (120 entries)." in ok_card
+    bad_card = render_verify_chain_card({"intact": False, "rows": 120, "broken_at": 42})
+    assert "42" in bad_card
+    refused = render_tamper_card({"refused": True})
+    assert "The attempt to edit a log entry was refused." in refused
+
+
+def test_batch4_system_states_and_metrics_empty_state() -> None:
+    from ui.pages import metrics as metrics_page
+    from ui.pages import system_states
+
+    assert "Cannot reach the AgentShield server. Retrying." in system_states.render_backend_unreachable_banner()
+    assert "Your session expired" in system_states.render_session_expired_card()
+    assert "The AI service is busy" in system_states.render_rate_limit_card()
+    empty_chat = system_states.render_empty_chat_state()
+    assert "Ask a question to get started" in empty_chat
+    assert empty_chat.count("as-example-chip") == 3
+    assert "Safety models are loading" in system_states.render_models_loading_banner()
+    assert "Document scanner unavailable" in system_states.render_models_unavailable_banner()
+    assert "No metrics available" in metrics_page.render_metrics_empty_state()
+
+
+def test_batch4_dashboard_builds_cleanly() -> None:
+    demo = dashboard.build_dashboard()
+    assert demo is not None

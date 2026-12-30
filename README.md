@@ -147,6 +147,8 @@ $env:API_URL="http://127.0.0.1:8000"
 - Login accepts any non-empty passcode in the mock (use `wrong` to see the failed-login message).
 - `errors` returns 502 / 429 responses on data endpoints; a token other than `mock-token-*` returns 401 (session expired).
 - Mock scenarios and canned data live in `ui/dev/mock_api.py`. UI-specific deviations from the Stitch mockups are listed in `ui/DEVIATIONS.md`.
+- Visual check screenshots are written to `docs/ui-check/` (gitignored):
+  - `docs/ui-check/overview.png`, `docs/ui-check/audit.png`, `docs/ui-check/metrics.png`, `docs/ui-check/outbox.png`, `docs/ui-check/settings.png`.
 
 ---
 

@@ -358,7 +358,7 @@ def create_app(*, start_models: bool = True, port: int = DEFAULT_PORT) -> FastAP
         path="/",
         css=CUSTOM_CSS,
         head=_BANNER_HEAD_HTML,
-        footer_links=["settings"],
+        footer_links=[],
         favicon_path=str(logo) if logo is not None else None,
     )
 

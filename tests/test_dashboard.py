@@ -431,13 +431,16 @@ def test_build_dashboard_v2_structure_and_timers() -> None:
     demo = dashboard.build_dashboard()
     assert isinstance(demo, gr.Blocks)
     timers = [c for c in demo.blocks.values() if isinstance(c, gr.Timer)]
-    assert len(timers) == 2
-    assert all(t.active is False for t in timers)
+    assert len(timers) == 3
+    active_timers = [t for t in timers if t.active is True]
+    assert len(active_timers) == 1  # shell /health + /model-status poll timer
+    assert len(active_timers) == 1
 
     tabs = [getattr(c, "label", "") for c in demo.blocks.values() if isinstance(c, gr.Tab)]
-    assert "Side-by-Side Demo" in tabs
-    assert "Outbox" in tabs
-    assert "Metrics" in tabs
+    assert tabs == [
+        "Chat", "Documents", "Approvals", "Side-by-side", "Audit",
+        "Overview", "Metrics", "Outbox", "Settings",
+    ]
 
     radios = [c for c in demo.blocks.values() if isinstance(c, gr.Radio) and getattr(c, "label", "") == "AgentShield"]
     assert len(radios) == 1
@@ -906,7 +909,24 @@ def test_metrics_tab_fetch_charts_ablation_and_errors() -> None:
     assert err is not None and "HTTP 404" in err
 
 
-def test_dashboard_main_enables_settings_footer_link(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_dashboard_main_hides_footer_settings_and_puts_theme_in_settings_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    demo = dashboard.build_dashboard()
+    theme_radios = [
+        c for c in demo.blocks.values()
+        if isinstance(c, gr.Radio) and getattr(c, "label", "") == "Theme"
+    ]
+    assert len(theme_radios) == 1
+    assert theme_radios[0].choices == [("System", "System"), ("Light", "Light"), ("Dark", "Dark")]
+    parent = getattr(theme_radios[0], "parent", None)
+    ancestors: list[str] = []
+    while parent is not None:
+        if isinstance(parent, gr.Tab):
+            ancestors.append(str(getattr(parent, "label", "")))
+        parent = getattr(parent, "parent", None)
+    assert "Settings" in ancestors
+
     captured: dict[str, Any] = {}
 
     class _FakeDemo:
@@ -915,17 +935,23 @@ def test_dashboard_main_enables_settings_footer_link(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(dashboard, "build_dashboard", lambda: _FakeDemo())
     dashboard.main()
-    assert captured["footer_links"] == ["settings"]
+    assert captured["footer_links"] == []
 
 
 def test_custom_css_supports_light_and_dark_mode_contrast() -> None:
     css = dashboard.CUSTOM_CSS
-    assert ".dark .agentshield-user-bar" in css
-    assert ".dark .agentshield-sbs-col" in css
-    assert ".dark .agentshield-quarantine-box" in css
-    assert ".agentshield-user-bar b" in css
-    assert ".agentshield-logo" in css
-    assert "color:#0f172a" in css
+    # Dark default, light override, and system prefers-color-scheme variables.
+    assert ':root[data-theme="dark"]' in css
+    assert ':root[data-theme="light"]' in css
+    assert 'prefers-color-scheme: light' in css
+    assert 'prefers-color-scheme: dark' in css
+    assert ':root[data-theme="system"]' in css
+    assert '--as-bg: #0B1220' in css
+    assert '--as-accent: #2DD4BF' in css
+    assert '#agentshield-app' in css
+    assert '.agentshield-user-bar' in css
+    assert '.agentshield-logo' in css
+    assert "--as-block" in css
 
 
 def test_dashboard_header_omits_badge_legend() -> None:
@@ -1479,3 +1505,220 @@ def test_tool_args_and_display_helpers_return_plain_sentences_not_json(
     demo = dashboard.build_dashboard()
     json_components = [c for c in demo.blocks.values() if isinstance(c, gr.JSON)]
     assert json_components == []
+
+
+# ---------------------------------------------------------------------
+# Stitch rebuild – Batch 1: tokens, app shell, login, components
+# ---------------------------------------------------------------------
+
+EXPECTED_TAB_ORDER = [
+    "Chat", "Documents", "Approvals", "Side-by-side", "Audit",
+    "Overview", "Metrics", "Outbox", "Settings",
+]
+
+
+def test_shell_tab_order_matches_nine_names() -> None:
+    demo = dashboard.build_dashboard()
+    tabs = [getattr(c, "label", "") for c in demo.blocks.values() if isinstance(c, gr.Tab)]
+    assert tabs == EXPECTED_TAB_ORDER
+
+
+def test_header_has_no_role_or_session_id_and_uses_placeholder_without_logo(tmp_path: Path) -> None:
+    missing = tmp_path / "missing.png"
+    header = dashboard.build_header_html(missing)
+    assert "AgentShield" in header
+    assert "<img" not in header
+    assert "as-logo-empty" in header
+    assert "analyst" not in header.lower() and "admin" not in header.lower()
+    assert "session" not in header.lower()
+    # Dynamic header badges never show role or session id.
+    badge = dashboard.session_status_badge_html(ADMIN_AUTH, tainted=False)
+    assert "admin" not in badge.lower() and ADMIN_AUTH["session_id"] not in badge
+    assert "Untrusted content seen" in dashboard.session_status_badge_html(ADMIN_AUTH, tainted=True)
+    assert dashboard.session_status_badge_html(None, tainted=True) == ""
+    # No role dropdown/radio in the workspace shell.
+    demo = dashboard.build_dashboard(logo_path=missing)
+    header_components = [
+        c for c in demo.blocks.values()
+        if isinstance(c, gr.HTML) and "as-header" in " ".join(getattr(c, "elem_classes", []))
+    ]
+    assert header_components
+    for comp in header_components:
+        text = str(getattr(comp, "value", "") or "")
+        assert "analyst" not in text.lower() and "admin" not in text.lower()
+        assert "sess-" not in text
+
+
+def test_component_verdict_pill_allow_has_no_brackets_and_escapes() -> None:
+    from ui import components
+
+    assert components.verdict_pill("ALLOW") == '<span class="as-pill as-pill-allow">ALLOW</span>'
+    assert "[" not in components.verdict_pill("ALLOW")
+    assert "[" not in components.verdict_pill("ALLOW", "ASI01")
+    assert components.verdict_pill("WARN", "ASI01") == '<span class="as-pill as-pill-warn">WARN [ASI01]</span>'
+    assert components.verdict_pill("BLOCK", "ASI02") == '<span class="as-pill as-pill-block">BLOCK [ASI02]</span>'
+    evil = components.verdict_pill("<script>alert(1)</script>", "ASI0<script>")
+    assert "<script>" not in evil
+    assert "&lt;script&gt;" in evil.lower()
+
+
+def test_component_helpers_escape_untrusted_text() -> None:
+    from ui import components
+
+    payload = "<script>alert('x')</script>"
+    escaped = "&lt;script&gt;"
+    stage = components.stage_chip(payload)
+    assert "<script>" not in stage and escaped in stage.lower()
+    badge = components.status_badge("warn", payload)
+    assert "<script>" not in badge and escaped in badge.lower()
+    bnr = components.banner("block", payload, dismissible=True)
+    assert "<script>" not in bnr and escaped in bnr.lower()
+    assert "as-banner-close" in bnr
+    card_html = components.card(payload, "<p>body</p>")
+    assert "<script>" not in card_html and escaped in card_html.lower()
+    stat = components.stat_card(payload, payload, payload)
+    assert "<script>" not in stat and escaped in stat.lower()
+    tool = components.tool_label(payload)
+    assert "<script>" not in tool and escaped in tool.lower()
+    mo = components.mono(payload)
+    assert "<script>" not in mo and escaped in mo.lower()
+
+
+def test_component_structure_labels() -> None:
+    from ui import components
+
+    assert "as-pill" in components.verdict_pill("WARN", "ASI01")
+    assert "DETERMINISTIC" in components.stage_chip("deterministic")
+    assert "Connected" in components.status_badge("allow", "Connected")
+    assert "Session clean" in components.status_badge("allow", "Session clean")
+    loading = components.banner("loading", "Safety models are loading.")
+    assert "as-spinner" in loading and "Safety models are loading." in loading
+    assert "as-card" in components.card("Title", "<b>body</b>")
+    assert "<b>body</b>" in components.card("Title", "<b>body</b>")
+    stat = components.stat_card("ABR", "95%", "Wilson 95% CI")
+    assert "ABR" in stat and "95%" in stat and "Wilson 95% CI" in stat
+    assert "as-tool" in components.tool_label("query_db")
+    assert "query_db" in components.tool_label("query_db")
+    assert "as-mono" in components.mono("doc-1")
+
+
+def test_theme_tokens_and_variables_exist_for_dark_light_system() -> None:
+    from ui import theme
+
+    assert theme.COLORS_DARK["bg"] == "#0B1220"
+    assert theme.COLORS_DARK["card"] == "#111A2E"
+    assert theme.COLORS_DARK["border"] == "#1F2A44"
+    assert theme.COLORS_DARK["text"] == "#E6EDF7"
+    assert theme.COLORS_DARK["muted"] == "#8FA0BC"
+    assert theme.COLORS_DARK["accent"] == "#2DD4BF"
+    assert theme.VERDICT_COLORS["ALLOW"]["border"] == "#22C55E"
+    assert theme.VERDICT_COLORS["WARN"]["border"] == "#F59E0B"
+    assert theme.VERDICT_COLORS["BLOCK"]["border"] == "#EF4444"
+    assert theme.RADIUS["md"] == "10px"
+    assert "Inter" in theme.FONT_TEXT and "Source Code Pro" in theme.FONT_MONO
+    assert isinstance(theme.build_theme(), gr.Theme)
+    css = theme.build_css()
+    assert css == dashboard.CUSTOM_CSS
+    for block in (
+        ':root[data-theme="dark"]',
+        ':root[data-theme="light"]',
+        ':root[data-theme="system"]',
+    ):
+        assert block in css
+    assert "prefers-color-scheme: light" in css
+    assert "prefers-color-scheme: dark" in css
+
+
+def test_model_status_banner_and_shell_poll_states() -> None:
+    def status_handler(payload: dict[str, Any], code: int = 200, health: dict[str, Any] | None = None):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/model-status":
+                return httpx.Response(code, json=payload)
+            if request.url.path == "/health":
+                return httpx.Response(200, json=health or {"status": "ok", "ALLOW_SHIELD_OFF": False})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        return handler
+
+    loading_handler = status_handler({"status": "loading"})
+    with _mock_client(loading_handler) as client:
+        data, err = dashboard.fetch_model_status(client=client)
+        conn, banner = dashboard.poll_shell_status(client=client)
+    assert err is None and data is not None
+    assert "Safety models are loading. Uploaded documents are held until they are ready." in banner
+    assert "as-spinner" in banner
+    assert "Connected" in conn
+
+    unavailable_handler = status_handler({"status": "unavailable"})
+    with _mock_client(unavailable_handler) as client:
+        _, banner = dashboard.poll_shell_status(client=client)
+    assert "Document scanner unavailable. All uploaded documents are quarantined until it is back." in banner
+
+    ready_handler = status_handler({"status": "ready"})
+    with _mock_client(ready_handler) as client:
+        _, banner = dashboard.poll_shell_status(client=client)
+    assert banner == ""
+
+    missing_handler = status_handler({"detail": "Not Found"}, code=404)
+    with _mock_client(missing_handler) as client:
+        _, banner = dashboard.poll_shell_status(client=client)
+    assert banner == ""
+
+    # Connection dot: 5xx -> Reconnecting, network error -> Offline.
+    def health_500(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/model-status":
+            return httpx.Response(200, json={"status": "ready"})
+        return httpx.Response(502, json={"detail": "down"})
+
+    with _mock_client(health_500) as client:
+        conn, _ = dashboard.poll_shell_status(client=client)
+    assert "Reconnecting" in conn
+
+    def health_down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    with _mock_client(health_down) as client:
+        conn, _ = dashboard.poll_shell_status(client=client)
+    assert "Offline" in conn
+
+
+def test_handle_login_maps_bad_passcode_to_plain_error() -> None:
+    def unauth(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"detail": "Invalid passcode"})
+
+    with _mock_client(unauth) as client:
+        out = dashboard.handle_login("analyst", "wrong", client=client)
+    assert out[0] is None
+    assert out[5] == "That passcode is not correct."
+    assert out[2]["visible"] is True  # login panel stays visible
+
+
+def test_header_poll_timer_is_wired_to_shell_outputs() -> None:
+    demo = dashboard.build_dashboard()
+    shell_timers = [
+        c for c in demo.blocks.values()
+        if isinstance(c, gr.Timer) and c.active is True
+    ]
+    assert len(shell_timers) == 1
+    assert shell_timers[0].active is True
+    source = Path(dashboard.__file__).read_text(encoding="utf-8")
+    assert '"/model-status"' in source
+    assert "poll_shell_status" in source
+
+
+def test_mock_api_exposes_ui_endpoints() -> None:
+    from fastapi.testclient import TestClient
+    from ui.dev import mock_api
+
+    client = TestClient(mock_api.app)
+    assert client.get("/health").status_code == 200
+    assert client.get("/model-status").status_code == 200
+    token = client.post("/session", json={"role": "analyst", "passcode": "demo"}).json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    for path in ("/events", "/approvals", "/outbox", "/audit/verify", "/metrics/latest"):
+        assert client.get(path, headers=headers).status_code == 200, path
+    for path in ("/chat", "/audit/tamper-demo", "/tool-test"):
+        resp = client.post(
+            path, json={"message": "hi", "tool_name": "query_db", "args": {}}, headers=headers
+        )
+        assert resp.status_code == 200, path

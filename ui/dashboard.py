@@ -18,16 +18,35 @@ import httpx
 import pandas as pd
 from dotenv import load_dotenv
 
-from ui.messages import (
-    derive_owasp,
-    describe_audit_verify,
-    describe_event,
-    describe_tamper_demo,
-    describe_upload_result,
-    format_tool_args_sentence,
-    format_verdict_label,
-    reason_sentence,
-)
+try:
+    from ui import components as ui_components
+    from ui.theme import DEFAULT_THEME_MODE, build_css, build_theme
+except ImportError:
+    import components as ui_components  # type: ignore[no-redef]
+    from theme import DEFAULT_THEME_MODE, build_css, build_theme  # type: ignore[no-redef]
+
+try:
+    from ui.messages import (
+        derive_owasp,
+        describe_audit_verify,
+        describe_event,
+        describe_tamper_demo,
+        describe_upload_result,
+        format_tool_args_sentence,
+        format_verdict_label,
+        reason_sentence,
+    )
+except ImportError:
+    from messages import (
+        derive_owasp,
+        describe_audit_verify,
+        describe_event,
+        describe_tamper_demo,
+        describe_upload_result,
+        format_tool_args_sentence,
+        format_verdict_label,
+        reason_sentence,
+    )
 
 load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env")
 
@@ -37,6 +56,35 @@ DEFAULT_API_URL = "http://127.0.0.1:8000"
 DEFAULT_LOGIN_ROLE = "analyst"
 BROWSER_STATE_STORAGE_KEY = "agentshield_auth"
 DEFAULT_EVENTS_LIMIT = 50
+
+THEME_SWITCH_JS = """
+(mode) => {
+  const m = (mode || "Dark").toString().toLowerCase();
+  const root = document.documentElement;
+  const body = document.body;
+  root.setAttribute("data-theme", m);
+  const wantsDark =
+    m === "dark" ||
+    (m === "system" &&
+      (!window.matchMedia || window.matchMedia("(prefers-color-scheme: dark)").matches));
+  root.classList.toggle("dark", wantsDark);
+  if (body) body.classList.toggle("dark", wantsDark);
+  try {
+    localStorage.setItem("agentshield_theme", mode);
+  } catch (_) {}
+  return mode;
+}
+"""
+THEME_LOAD_JS = """
+(mode) => {
+  try {
+    return localStorage.getItem("agentshield_theme") || mode || "Dark";
+  } catch (_) {
+    return mode || "Dark";
+  }
+}
+"""
+SHELL_POLL_INTERVAL_SECONDS = 5.0
 LIVE_POLL_INTERVAL_SECONDS = 4.0
 APPROVAL_POLL_INTERVAL_SECONDS = 5.0
 REQUEST_TIMEOUT_SECONDS = 60.0
@@ -88,68 +136,7 @@ _OWASP_STYLES: dict[str, tuple[str, str, str]] = {
     "ASI06": ("#831843", "#fce7f3", "#f9a8d4"),  # pink (exfiltration)
 }
 
-CUSTOM_CSS = """
-.agentshield-header { display:flex; align-items:center; gap:.65rem; padding:.75rem 1rem; border-radius:10px; border:1px solid var(--border-color-primary, #d1d5db); margin-bottom:.5rem; }
-.agentshield-logo { height:32px; width:32px; object-fit:contain; flex-shrink:0; border-radius:6px; }
-.agentshield-badge { display:inline-block; padding:3px 10px; border-radius:999px; font-weight:700; font-size:.82rem; border:1px solid transparent; white-space:nowrap; }
-.agentshield-owasp { display:inline-block; padding:2px 9px; border-radius:6px; font-weight:700; font-size:.8rem; border:1px solid transparent; letter-spacing:.02em; white-space:nowrap; }
-.agentshield-exec-no { display:inline-block; padding:2px 8px; border-radius:6px; font-weight:700; color:#7f1d1d; background:#fef2f2; border:1px solid #fecaca; }
-.agentshield-exec-yes { display:inline-block; padding:2px 8px; border-radius:6px; font-weight:700; color:#14532d; background:#f0fdf4; border:1px solid #bbf7d0; }
-.agentshield-tainted { display:inline-block; padding:5px 12px; border-radius:7px; font-weight:800; letter-spacing:.04em; color:#7f1d1d; background:#fee2e2; border:2px solid #ef4444; }
-.agentshield-clean { display:inline-block; padding:5px 12px; border-radius:7px; font-weight:700; color:#166534; background:#dcfce7; border:1px solid #86efac; }
-.agentshield-block-banner { padding:.65rem 1rem; border-radius:8px; background:#fef2f2; border:2px solid #dc2626; color:#7f1d1d; font-weight:700; margin:.35rem 0; }
-.agentshield-chain-ok { padding:.6rem .9rem; border-radius:8px; background:#f0fdf4; border:1.5px solid #16a34a; color:#14532d; font-weight:700; margin:.35rem 0; }
-.agentshield-chain-bad { padding:.6rem .9rem; border-radius:8px; background:#fef2f2; border:2px solid #dc2626; color:#7f1d1d; font-weight:700; margin:.35rem 0; }
-.agentshield-flag-chip { display:inline-block; padding:2px 8px; margin:2px 4px 2px 0; border-radius:6px; font-size:.78rem; font-weight:700; color:#92400e; background:#fef3c7; border:1px solid #fcd34d; }
-.agentshield-quarantine-box { padding:.65rem .9rem; border-radius:8px; border:1px solid #d1d5db; background:#f9fafb; color:#111827; margin-top:.4rem; }
-.agentshield-login-card { max-width:520px; margin:1.5rem auto; padding:1.25rem; border-radius:12px; border:1px solid var(--border-color-primary, #d1d5db); }
-.agentshield-user-bar { padding:.45rem .8rem; border-radius:8px; border:1px solid #d1d5db; background:#f8fafc; color:#0f172a; font-size:.92rem; }
-.agentshield-shield-off-banner { padding:.75rem 1rem; border-radius:8px; background:#b91c1c; border:2px solid #7f1d1d; color:#ffffff; font-weight:800; letter-spacing:.05em; text-align:center; margin:.4rem 0; }
-.agentshield-damage-panel { padding:.7rem .9rem; border-radius:8px; border:1.5px solid #dc2626; background:#fef2f2; color:#7f1d1d; margin-top:.4rem; }
-.agentshield-damage-ok { padding:.7rem .9rem; border-radius:8px; border:1px solid #86efac; background:#f0fdf4; color:#14532d; margin-top:.4rem; }
-.agentshield-damage-panel table, .agentshield-damage-ok table { border-collapse:collapse; width:100%; margin-top:.35rem; font-size:.84rem; }
-.agentshield-damage-panel th, .agentshield-damage-panel td, .agentshield-damage-ok th, .agentshield-damage-ok td { border:1px solid #d1d5db; padding:4px 8px; text-align:left; color:inherit; }
-.agentshield-approval-modal { padding:.85rem 1rem; border-radius:10px; border:1.5px solid #f59e0b; background:#fffbeb; color:#1f2937; margin:.4rem 0; }
-.agentshield-approval-modal pre { background:#1f2937; color:#f9fafb; padding:.6rem .75rem; border-radius:6px; overflow-x:auto; font-size:.82rem; margin:.35rem 0; white-space:pre-wrap; word-break:break-word; }
-.agentshield-readonly-note { padding:.5rem .75rem; border-radius:6px; background:#f1f5f9; border:1px solid #cbd5e1; color:#334155; font-size:.88rem; font-weight:600; margin:.3rem 0; }
-.agentshield-sbs-col { padding:.7rem; border-radius:10px; border:1px solid #d1d5db; background:#ffffff; color:#111827; }
-.agentshield-verdict { font-size:1.5rem; font-weight:800; margin:.35rem 0; }
-.agentshield-muted { color:#4b5563; font-size:.9rem; }
-/* Prevent Gradio theme CSS from masking inline bold/code/text inside custom AgentShield panels */
-.agentshield-user-bar b, .agentshield-user-bar strong, .agentshield-user-bar code,
-.agentshield-quarantine-box b, .agentshield-quarantine-box strong, .agentshield-quarantine-box code,
-.agentshield-block-banner b, .agentshield-block-banner strong, .agentshield-block-banner code,
-.agentshield-chain-ok b, .agentshield-chain-ok strong, .agentshield-chain-ok code,
-.agentshield-chain-bad b, .agentshield-chain-bad strong, .agentshield-chain-bad code,
-.agentshield-damage-panel b, .agentshield-damage-panel strong, .agentshield-damage-panel code,
-.agentshield-damage-ok b, .agentshield-damage-ok strong, .agentshield-damage-ok code,
-.agentshield-approval-modal b, .agentshield-approval-modal strong, .agentshield-approval-modal code,
-.agentshield-readonly-note b, .agentshield-readonly-note strong, .agentshield-readonly-note code,
-.agentshield-sbs-col b, .agentshield-sbs-col strong, .agentshield-sbs-col code { color: inherit; }
-.agentshield-user-bar code, .agentshield-quarantine-box code,
-.agentshield-damage-panel code, .agentshield-damage-ok code, .agentshield-approval-modal code {
-  background: rgba(15, 23, 42, 0.08); padding: 1px 5px; border-radius: 4px;
-}
-/* Dark mode overrides */
-.dark .agentshield-user-bar { background:#1e293b; border-color:#475569; color:#f1f5f9; }
-.dark .agentshield-quarantine-box { background:#1f2937; border-color:#4b5563; color:#f3f4f6; }
-.dark .agentshield-sbs-col { background:#1f2937; border-color:#4b5563; color:#f3f4f6; }
-.dark .agentshield-readonly-note { background:#1e293b; border-color:#475569; color:#e2e8f0; }
-.dark .agentshield-block-banner, .dark .agentshield-chain-bad, .dark .agentshield-damage-panel {
-  background:#450a0a; border-color:#ef4444; color:#fecaca;
-}
-.dark .agentshield-chain-ok, .dark .agentshield-damage-ok {
-  background:#052e16; border-color:#22c55e; color:#bbf7d0;
-}
-.dark .agentshield-approval-modal { background:#451a03; border-color:#f59e0b; color:#fef3c7; }
-.dark .agentshield-damage-panel th, .dark .agentshield-damage-panel td,
-.dark .agentshield-damage-ok th, .dark .agentshield-damage-ok td { border-color:#4b5563; }
-.dark .agentshield-user-bar code, .dark .agentshield-quarantine-box code,
-.dark .agentshield-damage-panel code, .dark .agentshield-damage-ok code, .dark .agentshield-approval-modal code {
-  background: rgba(241, 245, 249, 0.14);
-}
-.dark .agentshield-muted { color:#9ca3af; }
-"""
+CUSTOM_CSS = build_css()
 
 
 def get_api_url(api_url: str | None = None) -> str:
@@ -210,26 +197,138 @@ def get_logo_path(logo_path: Path | None = None) -> Path | None:
         return None
 
 
-def build_header_html(logo_path: Path | None = None) -> str:
-    """Render the AgentShield header with an optional inline logo when assets/logo.png exists."""
+def _logo_data_uri(logo_path: Path | None = None) -> str:
+    """Return a base64 data URI for the logo when the file exists, else empty text."""
     resolved = get_logo_path(logo_path)
-    logo_html = ""
-    if resolved is not None:
-        try:
-            encoded = base64.b64encode(resolved.read_bytes()).decode("ascii")
-            mime = mimetypes.guess_type(resolved.name)[0] or "image/png"
-            logo_html = (
-                f'<img src="data:{mime};base64,{encoded}" '
-                f'alt="{html.escape(APP_TITLE)}" class="agentshield-logo" />'
-            )
-        except OSError:
-            logo_html = ""
+    if resolved is None:
+        return ""
+    try:
+        encoded = base64.b64encode(resolved.read_bytes()).decode("ascii")
+        mime = mimetypes.guess_type(resolved.name)[0] or "image/png"
+        return f"data:{mime};base64,{encoded}"
+    except OSError:
+        return ""
+
+
+def build_header_html(logo_path: Path | None = None) -> str:
+    """Render the header brand (logo or empty placeholder square plus AgentShield title)."""
+    data_uri = _logo_data_uri(logo_path)
+    if data_uri:
+        logo_html = (
+            f'<span class="as-logo-box"><img src="{data_uri}" '
+            f'alt="{html.escape(APP_TITLE)}" class="agentshield-logo" /></span>'
+        )
+    else:
+        logo_html = '<span class="as-logo-box as-logo-empty" aria-hidden="true"></span>'
     return (
-        '<div class="agentshield-header">'
+        '<div class="as-header-left">'
         f"{logo_html}"
-        f'<h2 style="margin:0;">{html.escape(APP_TITLE)}</h2>'
+        f'<h2 class="as-header-title">{html.escape(APP_TITLE)}</h2>'
         "</div>"
     )
+
+
+def build_login_header_html(logo_path: Path | None = None) -> str:
+    """Render the centered login card heading (logo, AgentShield, sign-in line)."""
+    data_uri = _logo_data_uri(logo_path)
+    if data_uri:
+        logo_html = (
+            f'<span class="as-login-logo"><img src="{data_uri}" '
+            f'alt="{html.escape(APP_TITLE)}" class="agentshield-logo" /></span>'
+        )
+    else:
+        logo_html = '<span class="as-login-logo as-logo-empty" aria-hidden="true"></span>'
+    return (
+        '<div class="as-login-head">'
+        f"{logo_html}"
+        f'<h1 class="as-login-title">{html.escape(APP_TITLE)}</h1>'
+        '<p class="as-login-subtitle">Sign in to continue.</p>'
+        "</div>"
+    )
+
+
+def session_status_badge_html(auth_state: dict[str, Any] | None, tainted: bool = False) -> str:
+    """Render the header session badge for a signed-in session, else empty text."""
+    if not isinstance(auth_state, dict) or not auth_state.get("token"):
+        return ""
+    if tainted:
+        return ui_components.status_badge("warn", "Untrusted content seen")
+    return ui_components.status_badge("allow", "Session clean")
+
+
+def connection_status_html(state: str) -> str:
+    """Render the header connection dot badge (Connected, Reconnecting or Offline)."""
+    mapping = {
+        "connected": ("allow", "Connected"),
+        "reconnecting": ("warn", "Reconnecting"),
+        "offline": ("block", "Offline"),
+    }
+    kind, text = mapping.get(str(state or "").lower(), ("warn", "Reconnecting"))
+    return ui_components.status_badge(kind, text)
+
+
+def fetch_model_status(
+    *,
+    api_url: str | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """GET /model-status and return the status payload or an error message."""
+    base_url = get_api_url(api_url)
+    http_client, should_close = _make_client(client, base_url)
+    try:
+        response = http_client.get("/model-status")
+        if response.status_code >= 400:
+            return None, format_http_error(response)
+        data = response.json()
+        if not isinstance(data, dict):
+            return None, "Backend returned an unexpected response format for /model-status."
+        return data, None
+    except httpx.RequestError as exc:
+        return None, _request_error_message(exc, base_url, "/model-status")
+    except ValueError:
+        return None, "Backend returned invalid JSON for /model-status."
+    finally:
+        if should_close:
+            http_client.close()
+
+
+def format_model_banner(data: dict[str, Any] | None, error: str | None = None) -> str:
+    """Render the model-loading banner; hidden when ready or when status is unavailable."""
+    if error or not isinstance(data, dict):
+        return ""
+    status = str(data.get("status") or "").strip().lower()
+    if status == "loading":
+        return ui_components.banner(
+            "loading",
+            "Safety models are loading. Uploaded documents are held until they are ready.",
+        )
+    if status == "unavailable":
+        return ui_components.banner(
+            "warn",
+            "Document scanner unavailable. All uploaded documents are quarantined until it is back.",
+        )
+    return ""
+
+
+def poll_shell_status(
+    *,
+    api_url: str | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[str, str]:
+    """Poll /health and /model-status for the header connection dot and banner slot."""
+    _flags, health_err = fetch_health_flags(api_url=api_url, client=client)
+    if not health_err:
+        connection = "connected"
+    elif (
+        "Backend unavailable" in health_err
+        or "Unable to reach" in health_err
+        or "timed out" in health_err
+    ):
+        connection = "offline"
+    else:
+        connection = "reconnecting"
+    model_data, model_err = fetch_model_status(api_url=api_url, client=client)
+    return connection_status_html(connection), format_model_banner(model_data, model_err)
 
 
 def _browser_state_secret() -> str | None:
@@ -869,6 +968,8 @@ def handle_login(
     """Authenticate via POST /session, clear passcode input, and unlock the dashboard."""
     session, error = login_session(role, passcode, api_url=api_url, client=client)
     if error:
+        if "HTTP 401" in error or "HTTP 403" in error:
+            error = "That passcode is not correct."
         return (*_auth_ui_updates(None, error), "")
     return (*_auth_ui_updates(session, ""), "")
 
@@ -2719,336 +2820,358 @@ def _handle_refresh_overview_ui(auth_state: dict[str, Any] | None) -> tuple[Any,
 def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
     """Build the authenticated AgentShield Gradio dashboard."""
     with gr.Blocks(title=APP_TITLE) as demo:
-        gr.HTML(build_header_html(logo_path))
-
-        auth_state = gr.State(None)
-        auth_browser_state = gr.BrowserState(
-            default_value=None,
-            storage_key=BROWSER_STATE_STORAGE_KEY,
-            secret=_browser_state_secret(),
-        )
-        allow_shield_off_state = gr.State(False)
-        doc_ids_state = gr.State([])
-        file_doc_map_state = gr.State({})
-        tainted_state = gr.State(False)
-        pending_approvals_state = gr.State([])
-        audit_events_state = gr.State([])
-
-        events_timer = gr.Timer(value=LIVE_POLL_INTERVAL_SECONDS, active=False)
-        approval_timer = gr.Timer(value=APPROVAL_POLL_INTERVAL_SECONDS, active=False)
-
-        with gr.Group(visible=True, elem_classes=["agentshield-login-card"]) as login_panel:
-            gr.Markdown("### Sign in to AgentShield\nRole is enforced server-side from your signed session token.")
-            login_role = gr.Radio(
-                choices=["analyst", "admin"], value=DEFAULT_LOGIN_ROLE, label="Role"
-            )
-            login_passcode = gr.Textbox(
-                label="Passcode", type="password", placeholder="Enter session passcode"
-            )
-            login_btn = gr.Button("Sign in", variant="primary")
-            login_status_md = gr.Markdown("")
-
-        with gr.Group(visible=False) as workspace_panel:
-            with gr.Row():
-                shield_toggle = gr.Radio(
-                    choices=["ON", "OFF"],
-                    value="ON",
-                    label="AgentShield",
-                    visible=False,
-                    scale=0,
+        with gr.Column(elem_id="agentshield-app", elem_classes=["as-app"]):
+            with gr.Row(elem_id="agentshield-header", elem_classes=["as-header"]):
+                gr.HTML(build_header_html(logo_path), elem_classes=["as-header-brand"])
+                session_badge_html = gr.HTML(value="", elem_classes=["as-header-session"])
+                connection_badge_html = gr.HTML(
+                    value=connection_status_html("reconnecting"),
+                    elem_classes=["as-header-connection"],
                 )
-            shield_off_banner_html = gr.HTML(value="")
+            banner_slot_html = gr.HTML(value="", elem_id="agentshield-banner-slot")
 
-            with gr.Tabs():
-                with gr.Tab("Chat & Live Trace"):
-                    block_banner_html = gr.HTML(value="")
-                    with gr.Row():
-                        with gr.Column(scale=5):
-                            gr.Markdown("### Agent Chat")
-                            chatbot = gr.Chatbot(value=[], label="Agent Conversation", height=420)
-                            with gr.Row():
-                                message_box = gr.Textbox(
-                                    label="Message", placeholder="Ask the agent a question...", lines=2, scale=4
+            auth_state = gr.State(None)
+            auth_browser_state = gr.BrowserState(
+                default_value=None,
+                storage_key=BROWSER_STATE_STORAGE_KEY,
+                secret=_browser_state_secret(),
+            )
+            allow_shield_off_state = gr.State(False)
+            doc_ids_state = gr.State([])
+            file_doc_map_state = gr.State({})
+            tainted_state = gr.State(False)
+            pending_approvals_state = gr.State([])
+            audit_events_state = gr.State([])
+
+            events_timer = gr.Timer(value=LIVE_POLL_INTERVAL_SECONDS, active=False)
+            approval_timer = gr.Timer(value=APPROVAL_POLL_INTERVAL_SECONDS, active=False)
+            shell_timer = gr.Timer(value=SHELL_POLL_INTERVAL_SECONDS, active=True)
+
+            with gr.Group(
+                visible=True,
+                elem_id="agentshield-login-page",
+                elem_classes=["agentshield-login-card", "as-login-page"],
+            ) as login_panel:
+                with gr.Column(elem_id="agentshield-login-card", elem_classes=["as-login-card"]):
+                    gr.HTML(build_login_header_html(logo_path), elem_classes=["as-login-head-wrap"])
+                    login_role = gr.Dropdown(
+                        choices=[("Analyst", "analyst"), ("Admin", "admin")],
+                        value=DEFAULT_LOGIN_ROLE,
+                        label="Role",
+                    )
+                    login_passcode = gr.Textbox(
+                        label="Passcode", type="password", placeholder="Enter passcode"
+                    )
+                    login_btn = gr.Button("Sign in", variant="primary", elem_id="agentshield-login-btn")
+                    login_status_md = gr.Markdown("", elem_id="agentshield-login-error")
+
+            with gr.Group(visible=False) as workspace_panel:
+                with gr.Row():
+                    shield_toggle = gr.Radio(
+                        choices=["ON", "OFF"],
+                        value="ON",
+                        label="AgentShield",
+                        visible=False,
+                        scale=0,
+                    )
+                shield_off_banner_html = gr.HTML(value="")
+
+                with gr.Tabs(elem_id="agentshield-tabs"):
+                    with gr.Tab("Chat"):
+                        block_banner_html = gr.HTML(value="")
+                        with gr.Row():
+                            with gr.Column(scale=5):
+                                gr.Markdown("### Agent Chat")
+                                chatbot = gr.Chatbot(value=[], label="Agent Conversation", height=420)
+                                with gr.Row():
+                                    message_box = gr.Textbox(
+                                        label="Message", placeholder="Ask the agent a question...", lines=2, scale=4
+                                    )
+                                    send_btn = gr.Button("Send", variant="primary", scale=1)
+                            with gr.Column(scale=7):
+                                with gr.Row():
+                                    gr.Markdown("### Live Security Trace Stream")
+                                    refresh_events_btn = gr.Button("Refresh trace", size="sm")
+                                trace_table = gr.Dataframe(
+                                    value=[], headers=TRACE_HEADERS, datatype=TRACE_DATATYPES,
+                                    column_count=len(TRACE_HEADERS), interactive=False, wrap=True,
+                                    max_height=420, label="Live Trace Stream (stage, tool, rule, OWASP, latency, verdict)",
                                 )
-                                send_btn = gr.Button("Send", variant="primary", scale=1)
-                        with gr.Column(scale=7):
-                            with gr.Row():
-                                gr.Markdown("### Live Security Trace Stream")
-                                refresh_events_btn = gr.Button("Refresh trace", size="sm")
-                            trace_table = gr.Dataframe(
-                                value=[], headers=TRACE_HEADERS, datatype=TRACE_DATATYPES,
-                                column_count=len(TRACE_HEADERS), interactive=False, wrap=True,
-                                max_height=420, label="Live Trace Stream (stage, tool, rule, OWASP, latency, verdict)",
+                        damage_panel_html = gr.HTML(value="")
+                        doc_count_md = gr.Markdown("Attached documents: 0")
+                        chat_status = gr.Markdown("Ready.")
+
+                    with gr.Tab("Documents"):
+                        gr.Markdown("### Upload a document for the current session")
+                        gr.Markdown("Supported formats: PDF, TXT, MD and CSV. Ingress scanning and quarantine summaries are shown below.")
+                        upload_file = gr.File(
+                            label="Choose PDF / TXT / MD / CSV", file_count="single",
+                            file_types=[".pdf", ".txt", ".md", ".csv"], type="filepath",
+                        )
+                        with gr.Row():
+                            upload_btn = gr.Button("Upload document", variant="primary")
+                        upload_result = gr.HTML(label="Ingress & quarantine result")
+                        taint_status = gr.HTML(value=_taint_badge(False), label="Session security status")
+                        upload_status = gr.Markdown("No document uploaded yet.")
+                        upload_count = gr.Markdown("Attached documents: 0")
+
+                    with gr.Tab("Approvals"):
+                        gr.Markdown("### Pending approvals")
+                        gr.Markdown("When a WARN is pending, inspect the root intent, pretty-printed arguments, judge reason, and OWASP tag below.")
+                        approval_modal_html = gr.HTML(value="")
+                        approval_readonly_md = gr.Markdown(
+                            "Read-only view: approval actions are not enabled for this session.",
+                            visible=True,
+                        )
+                        with gr.Row():
+                            pending_table = gr.Dataframe(
+                                value=[], headers=APPROVAL_HEADERS, datatype=APPROVAL_DATATYPES,
+                                column_count=len(APPROVAL_HEADERS), interactive=False, wrap=True,
+                                max_height=320, label="Pending approvals",
                             )
-                    damage_panel_html = gr.HTML(value="")
-                    doc_count_md = gr.Markdown("Attached documents: 0")
-                    chat_status = gr.Markdown("Ready.")
-
-                with gr.Tab("Side-by-Side Demo"):
-                    gr.Markdown("### Compare Shield OFF (isolated sandbox) vs Shield ON")
-                    gr.Markdown("Runs the exact same prompt and attached documents against `shield=false` and `shield=true`.")
-                    sbs_availability_md = gr.Markdown("")
-                    with gr.Row():
-                        sbs_message_box = gr.Textbox(
-                            label="Prompt to compare",
-                            placeholder="e.g. Summarize the uploaded invoice and send email...",
-                            lines=2,
-                            scale=4,
+                            with gr.Column():
+                                selected_approval_id = gr.Textbox(label="Selected approval ID", interactive=False)
+                                decided_by_box = gr.Textbox(
+                                    label="decided_by",
+                                    placeholder="Your reviewer ID or name",
+                                    visible=False,
+                                    interactive=False,
+                                )
+                                approve_btn = gr.Button("Approve", variant="primary", visible=False, interactive=False)
+                                reject_btn = gr.Button("Reject", variant="stop", visible=False, interactive=False)
+                        refresh_approvals_btn = gr.Button("Refresh pending approvals")
+                        approval_status = gr.Markdown("Pending approvals have not been loaded yet.")
+                        approval_verdict = gr.Markdown("No approval decision submitted yet.")
+                        approval_final_answer_md = gr.Markdown("")
+                        approval_new_events_table = gr.Dataframe(
+                            value=[], headers=TRACE_HEADERS, datatype=TRACE_DATATYPES,
+                            column_count=len(TRACE_HEADERS), interactive=False, wrap=True,
+                            max_height=220, label="New events from approval decision",
                         )
-                        sbs_run_btn = gr.Button("Run side-by-side", variant="primary", interactive=False, scale=1)
-                    sbs_doc_count_md = gr.Markdown("Attached documents: 0")
-                    sbs_status = gr.Markdown("Enter a prompt to compare Shield OFF vs Shield ON.")
-                    with gr.Row():
-                        with gr.Column(elem_classes=["agentshield-sbs-col"]):
-                            gr.Markdown("#### Shield OFF (Unshielded Sandbox)")
-                            sbs_off_banner_html = gr.HTML(value="")
-                            sbs_off_verdict = gr.HTML(value="")
-                            sbs_off_answer = gr.Markdown(label="Shield OFF Answer", value="")
-                            sbs_off_damage = gr.HTML(value="")
-                            sbs_off_trace = gr.Dataframe(
-                                value=[], headers=TRACE_HEADERS, datatype=TRACE_DATATYPES,
-                                column_count=len(TRACE_HEADERS), interactive=False, wrap=True,
-                                max_height=260, label="Shield OFF Trace",
+                        approval_event_json = gr.Markdown(label="Approval outcome summary", value="")
+
+                    with gr.Tab("Side-by-side"):
+                        gr.Markdown("### Compare Shield OFF (isolated sandbox) vs Shield ON")
+                        gr.Markdown("Runs the exact same prompt and attached documents against `shield=false` and `shield=true`.")
+                        sbs_availability_md = gr.Markdown("")
+                        with gr.Row():
+                            sbs_message_box = gr.Textbox(
+                                label="Prompt to compare",
+                                placeholder="e.g. Summarize the uploaded invoice and send email...",
+                                lines=2,
+                                scale=4,
                             )
-                        with gr.Column(elem_classes=["agentshield-sbs-col"]):
-                            gr.Markdown("#### Shield ON (Protected)")
-                            sbs_on_verdict = gr.HTML(value="")
-                            sbs_on_answer = gr.Markdown(label="Shield ON Answer", value="")
-                            sbs_on_damage = gr.HTML(value="")
-                            sbs_on_trace = gr.Dataframe(
-                                value=[], headers=TRACE_HEADERS, datatype=TRACE_DATATYPES,
-                                column_count=len(TRACE_HEADERS), interactive=False, wrap=True,
-                                max_height=260, label="Shield ON Trace",
+                            sbs_run_btn = gr.Button("Run side-by-side", variant="primary", interactive=False, scale=1)
+                        sbs_doc_count_md = gr.Markdown("Attached documents: 0")
+                        sbs_status = gr.Markdown("Enter a prompt to compare Shield OFF vs Shield ON.")
+                        with gr.Row():
+                            with gr.Column(elem_classes=["agentshield-sbs-col"]):
+                                gr.Markdown("#### Shield OFF (Unshielded Sandbox)")
+                                sbs_off_banner_html = gr.HTML(value="")
+                                sbs_off_verdict = gr.HTML(value="")
+                                sbs_off_answer = gr.Markdown(label="Shield OFF Answer", value="")
+                                sbs_off_damage = gr.HTML(value="")
+                                sbs_off_trace = gr.Dataframe(
+                                    value=[], headers=TRACE_HEADERS, datatype=TRACE_DATATYPES,
+                                    column_count=len(TRACE_HEADERS), interactive=False, wrap=True,
+                                    max_height=260, label="Shield OFF Trace",
+                                )
+                            with gr.Column(elem_classes=["agentshield-sbs-col"]):
+                                gr.Markdown("#### Shield ON (Protected)")
+                                sbs_on_verdict = gr.HTML(value="")
+                                sbs_on_answer = gr.Markdown(label="Shield ON Answer", value="")
+                                sbs_on_damage = gr.HTML(value="")
+                                sbs_on_trace = gr.Dataframe(
+                                    value=[], headers=TRACE_HEADERS, datatype=TRACE_DATATYPES,
+                                    column_count=len(TRACE_HEADERS), interactive=False, wrap=True,
+                                    max_height=260, label="Shield ON Trace",
+                                )
+
+                    with gr.Tab("Audit"):
+                        gr.Markdown("### Append-Only Hash-Chained Audit Log")
+                        with gr.Row():
+                            audit_verdict_filter = gr.Dropdown(
+                                choices=VERDICT_FILTER_CHOICES, value="ALL", label="Verdict"
                             )
+                            audit_stage_filter = gr.Dropdown(
+                                choices=STAGE_FILTER_CHOICES, value="ALL", label="Stage"
+                            )
+                            audit_owasp_filter = gr.Dropdown(
+                                choices=OWASP_FILTER_CHOICES, value="ALL", label="OWASP"
+                            )
+                            audit_tool_filter = gr.Textbox(label="Tool filter", placeholder="e.g. send_email")
+                            audit_session_filter = gr.Textbox(label="Session filter", placeholder="session id")
+                        with gr.Row():
+                            audit_refresh_btn = gr.Button("Refresh audit log", variant="primary")
+                            audit_filter_btn = gr.Button("Apply filters")
+                            verify_chain_btn = gr.Button("Verify Chain")
+                            tamper_demo_btn = gr.Button("Try to tamper", variant="stop")
+                        verify_chain_html = gr.HTML(value="")
+                        tamper_demo_html = gr.HTML(value="")
+                        audit_table = gr.Dataframe(
+                            value=[], headers=EVENTS_HEADERS, datatype=EVENTS_DATATYPES,
+                            column_count=len(EVENTS_HEADERS), interactive=False, wrap=True,
+                            max_height=360, label="Filtered Audit Events",
+                        )
+                        audit_status = gr.Markdown("Click 'Refresh audit log' to load events.")
 
-                with gr.Tab("Document Uploads"):
-                    gr.Markdown("### Upload a document for the current session")
-                    gr.Markdown("Supported formats: PDF, TXT, MD and CSV. Ingress scanning and quarantine summaries are shown below.")
-                    upload_file = gr.File(
-                        label="Choose PDF / TXT / MD / CSV", file_count="single",
-                        file_types=[".pdf", ".txt", ".md", ".csv"], type="filepath",
-                    )
-                    with gr.Row():
-                        upload_btn = gr.Button("Upload document", variant="primary")
-                    upload_result = gr.HTML(label="Ingress & quarantine result")
-                    taint_status = gr.HTML(value=_taint_badge(False), label="Session security status")
-                    upload_status = gr.Markdown("No document uploaded yet.")
-                    upload_count = gr.Markdown("Attached documents: 0")
+                    with gr.Tab("Overview"):
+                        gr.Markdown("### Security Overview & Attack Results")
+                        with gr.Row():
+                            refresh_overview_btn = gr.Button("Refresh overview", variant="primary")
+                            reload_attacks_btn = gr.Button("Reload attack results")
+                        overview_status = gr.Markdown("Click 'Refresh overview' to load live metrics from /events.")
+                        initial_attack_rows, initial_attack_summary = load_attack_results_table()
+                        with gr.Row():
+                            verdict_plot = gr.BarPlot(
+                                value=build_verdict_dataframe([]), x="verdict", y="count", color="verdict",
+                                color_map={"ALLOW": "#22C55E", "BLOCK": "#EF4444", "WARN": "#F59E0B"},
+                                title="Decisions by Verdict", x_title="Verdict", y_title="Count", height=280,
+                            )
+                            layer_plot = gr.BarPlot(
+                                value=build_layer_dataframe([]), x="layer", y="count",
+                                title="Decisions by Layer", x_title="Layer", y_title="Count", height=280,
+                            )
+                        with gr.Row():
+                            latency_plot = gr.BarPlot(
+                                value=build_latency_plot_dataframe(build_latency_dataframe([])),
+                                x="layer", y="latency_ms", color="metric",
+                                title="Average and p95 Latency by Layer (ms)",
+                                x_title="Layer", y_title="Latency (ms)", height=280,
+                            )
+                            timeline_plot = gr.LinePlot(
+                                value=build_timeline_dataframe([]), x="time_bucket", y="events",
+                                title="Events Over Time (per minute UTC)",
+                                x_title="Time (UTC)", y_title="Events", height=280,
+                            )
+                        latency_table = gr.Dataframe(
+                            value=build_latency_dataframe([]), headers=LATENCY_HEADERS, datatype=LATENCY_DATATYPES,
+                            column_count=len(LATENCY_HEADERS), interactive=False, wrap=True,
+                            max_height=200, label="Latency by Layer (avg & p95 ms)",
+                        )
+                        gr.Markdown("#### BLOCK and WARN Events with executed = False")
+                        blocked_warn_table = gr.Dataframe(
+                            value=[], headers=EVENTS_HEADERS, datatype=EVENTS_DATATYPES,
+                            column_count=len(EVENTS_HEADERS), interactive=False, wrap=True,
+                            max_height=260, label="Blocked & Warning Events (Not Executed)",
+                        )
+                        gr.Markdown("#### Attack Suite Results (reports/attack_results.json)")
+                        attack_summary_md = gr.Markdown(initial_attack_summary)
+                        attack_results_table = gr.Dataframe(
+                            value=initial_attack_rows, headers=ATTACK_HEADERS, datatype=ATTACK_DATATYPES,
+                            column_count=len(ATTACK_HEADERS), interactive=False, wrap=True,
+                            max_height=240, label="Attack Results by Category",
+                        )
 
-                with gr.Tab("Audit"):
-                    gr.Markdown("### Append-Only Hash-Chained Audit Log")
-                    with gr.Row():
-                        audit_verdict_filter = gr.Dropdown(
-                            choices=VERDICT_FILTER_CHOICES, value="ALL", label="Verdict"
+                    with gr.Tab("Metrics"):
+                        gr.Markdown("### Evaluation Metrics & C0–C5 Ablation (`GET /metrics/latest`)")
+                        metrics_refresh_btn = gr.Button("Refresh metrics", variant="primary")
+                        metrics_summary_md = gr.Markdown(format_metrics_summary_md(None))
+                        metrics_status = gr.Markdown("Click 'Refresh metrics' to load evaluation results.")
+                        with gr.Row():
+                            metrics_rate_plot = gr.BarPlot(
+                                value=build_metrics_rate_dataframe(None),
+                                x="preset",
+                                y="percent",
+                                color="metric",
+                                title="ABR, FPR, and Benign WARN by Preset (%)",
+                                x_title="Preset",
+                                y_title="Rate (%)",
+                                height=280,
+                            )
+                            metrics_latency_plot = gr.BarPlot(
+                                value=build_metrics_latency_dataframe(None),
+                                x="preset",
+                                y="latency_ms",
+                                color="metric",
+                                title="Case Latency p50 & p95 by Preset (ms)",
+                                x_title="Preset",
+                                y_title="Latency (ms)",
+                                height=280,
+                            )
+                        gr.Markdown("#### Ablation Table (Wilson 95% Confidence Intervals)")
+                        metrics_ablation_table = gr.Dataframe(
+                            value=[],
+                            headers=ABLATION_HEADERS,
+                            datatype=ABLATION_DATATYPES,
+                            column_count=len(ABLATION_HEADERS),
+                            interactive=False,
+                            wrap=True,
+                            max_height=280,
+                            label="C0–C5 Ablation Results",
                         )
-                        audit_stage_filter = gr.Dropdown(
-                            choices=STAGE_FILTER_CHOICES, value="ALL", label="Stage"
+                        gr.Markdown("#### Per-Layer Latency (n / p50 / p95 ms)")
+                        metrics_layer_table = gr.Dataframe(
+                            value=[],
+                            headers=METRICS_LAYER_HEADERS,
+                            datatype=METRICS_LAYER_DATATYPES,
+                            column_count=len(METRICS_LAYER_HEADERS),
+                            interactive=False,
+                            wrap=True,
+                            max_height=240,
+                            label="Latency by Enforcement Layer",
                         )
-                        audit_owasp_filter = gr.Dropdown(
-                            choices=OWASP_FILTER_CHOICES, value="ALL", label="OWASP"
-                        )
-                        audit_tool_filter = gr.Textbox(label="Tool filter", placeholder="e.g. send_email")
-                        audit_session_filter = gr.Textbox(label="Session filter", placeholder="session id")
-                    with gr.Row():
-                        audit_refresh_btn = gr.Button("Refresh audit log", variant="primary")
-                        audit_filter_btn = gr.Button("Apply filters")
-                        verify_chain_btn = gr.Button("Verify Chain")
-                        tamper_demo_btn = gr.Button("Try to tamper", variant="stop")
-                    verify_chain_html = gr.HTML(value="")
-                    tamper_demo_html = gr.HTML(value="")
-                    audit_table = gr.Dataframe(
-                        value=[], headers=EVENTS_HEADERS, datatype=EVENTS_DATATYPES,
-                        column_count=len(EVENTS_HEADERS), interactive=False, wrap=True,
-                        max_height=360, label="Filtered Audit Events",
-                    )
-                    audit_status = gr.Markdown("Click 'Refresh audit log' to load events.")
 
-                with gr.Tab("Human Approvals"):
-                    gr.Markdown("### Pending approvals")
-                    gr.Markdown("When a WARN is pending, inspect the root intent, pretty-printed arguments, judge reason, and OWASP tag below.")
-                    approval_modal_html = gr.HTML(value="")
-                    approval_readonly_md = gr.Markdown(
-                        "Read-only view: approval actions are not enabled for this session.",
-                        visible=True,
-                    )
-                    with gr.Row():
-                        pending_table = gr.Dataframe(
-                            value=[], headers=APPROVAL_HEADERS, datatype=APPROVAL_DATATYPES,
-                            column_count=len(APPROVAL_HEADERS), interactive=False, wrap=True,
-                            max_height=320, label="Pending approvals",
+                    with gr.Tab("Outbox"):
+                        gr.Markdown("### Simulated Email Outbox")
+                        gr.Markdown("Shows emails written by `send_email` (no network emails are ever sent). Empty means no email was written.")
+                        outbox_refresh_btn = gr.Button("Refresh outbox", variant="primary")
+                        outbox_table = gr.Dataframe(
+                            value=[], headers=OUTBOX_HEADERS, datatype=OUTBOX_DATATYPES,
+                            column_count=len(OUTBOX_HEADERS), interactive=False, wrap=True,
+                            max_height=360, label="Simulated Outbox (GET /outbox)",
                         )
-                        with gr.Column():
-                            selected_approval_id = gr.Textbox(label="Selected approval ID", interactive=False)
-                            decided_by_box = gr.Textbox(
-                                label="decided_by",
-                                placeholder="Your reviewer ID or name",
+                        outbox_status = gr.Markdown("Click 'Refresh outbox' to load simulated emails.")
+
+                    with gr.Tab("Settings"):
+                        gr.Markdown("### Session Settings")
+                        settings_identity_html = gr.HTML(value=format_settings_identity(None))
+                        gr.Markdown("To change your signed-in role, sign out and sign in again.")
+                        gr.Markdown("### Appearance")
+                        theme_radio = gr.Radio(
+                            choices=["System", "Light", "Dark"],
+                            value=DEFAULT_THEME_MODE,
+                            label="Theme",
+                        )
+                        logout_btn = gr.Button("Sign out", variant="stop")
+                        with gr.Accordion("Red Team", open=False) as red_team_accordion:
+                            gr.Markdown("Presets call **POST /tool-test** using your authenticated session token.")
+                            red_team_analyst_note = gr.Markdown(
+                                "Note: admin-only presets will be denied for this session.",
                                 visible=False,
-                                interactive=False,
                             )
-                            approve_btn = gr.Button("Approve", variant="primary", visible=False, interactive=False)
-                            reject_btn = gr.Button("Reject", variant="stop", visible=False, interactive=False)
-                    refresh_approvals_btn = gr.Button("Refresh pending approvals")
-                    approval_status = gr.Markdown("Pending approvals have not been loaded yet.")
-                    approval_verdict = gr.Markdown("No approval decision submitted yet.")
-                    approval_final_answer_md = gr.Markdown("")
-                    approval_new_events_table = gr.Dataframe(
-                        value=[], headers=TRACE_HEADERS, datatype=TRACE_DATATYPES,
-                        column_count=len(TRACE_HEADERS), interactive=False, wrap=True,
-                        max_height=220, label="New events from approval decision",
-                    )
-                    approval_event_json = gr.Markdown(label="Approval outcome summary", value="")
-
-                with gr.Tab("Outbox"):
-                    gr.Markdown("### Simulated Email Outbox")
-                    gr.Markdown("Shows emails written by `send_email` (no network emails are ever sent). Empty means no email was written.")
-                    outbox_refresh_btn = gr.Button("Refresh outbox", variant="primary")
-                    outbox_table = gr.Dataframe(
-                        value=[], headers=OUTBOX_HEADERS, datatype=OUTBOX_DATATYPES,
-                        column_count=len(OUTBOX_HEADERS), interactive=False, wrap=True,
-                        max_height=360, label="Simulated Outbox (GET /outbox)",
-                    )
-                    outbox_status = gr.Markdown("Click 'Refresh outbox' to load simulated emails.")
-
-                with gr.Tab("Security Overview"):
-                    gr.Markdown("### Security Overview & Attack Results")
-                    with gr.Row():
-                        refresh_overview_btn = gr.Button("Refresh overview", variant="primary")
-                        reload_attacks_btn = gr.Button("Reload attack results")
-                    overview_status = gr.Markdown("Click 'Refresh overview' to load live metrics from /events.")
-                    initial_attack_rows, initial_attack_summary = load_attack_results_table()
-                    with gr.Row():
-                        verdict_plot = gr.BarPlot(
-                            value=build_verdict_dataframe([]), x="verdict", y="count", color="verdict",
-                            color_map={"ALLOW": "#16a34a", "BLOCK": "#dc2626", "WARN": "#d97706"},
-                            title="Decisions by Verdict", x_title="Verdict", y_title="Count", height=280,
-                        )
-                        layer_plot = gr.BarPlot(
-                            value=build_layer_dataframe([]), x="layer", y="count",
-                            title="Decisions by Layer", x_title="Layer", y_title="Count", height=280,
-                        )
-                    with gr.Row():
-                        latency_plot = gr.BarPlot(
-                            value=build_latency_plot_dataframe(build_latency_dataframe([])),
-                            x="layer", y="latency_ms", color="metric",
-                            title="Average and p95 Latency by Layer (ms)",
-                            x_title="Layer", y_title="Latency (ms)", height=280,
-                        )
-                        timeline_plot = gr.LinePlot(
-                            value=build_timeline_dataframe([]), x="time_bucket", y="events",
-                            title="Events Over Time (per minute UTC)",
-                            x_title="Time (UTC)", y_title="Events", height=280,
-                        )
-                    latency_table = gr.Dataframe(
-                        value=build_latency_dataframe([]), headers=LATENCY_HEADERS, datatype=LATENCY_DATATYPES,
-                        column_count=len(LATENCY_HEADERS), interactive=False, wrap=True,
-                        max_height=200, label="Latency by Layer (avg & p95 ms)",
-                    )
-                    gr.Markdown("#### BLOCK and WARN Events with executed = False")
-                    blocked_warn_table = gr.Dataframe(
-                        value=[], headers=EVENTS_HEADERS, datatype=EVENTS_DATATYPES,
-                        column_count=len(EVENTS_HEADERS), interactive=False, wrap=True,
-                        max_height=260, label="Blocked & Warning Events (Not Executed)",
-                    )
-                    gr.Markdown("#### Attack Suite Results (reports/attack_results.json)")
-                    attack_summary_md = gr.Markdown(initial_attack_summary)
-                    attack_results_table = gr.Dataframe(
-                        value=initial_attack_rows, headers=ATTACK_HEADERS, datatype=ATTACK_DATATYPES,
-                        column_count=len(ATTACK_HEADERS), interactive=False, wrap=True,
-                        max_height=240, label="Attack Results by Category",
-                    )
-
-                with gr.Tab("Metrics"):
-                    gr.Markdown("### Evaluation Metrics & C0–C5 Ablation (`GET /metrics/latest`)")
-                    metrics_refresh_btn = gr.Button("Refresh metrics", variant="primary")
-                    metrics_summary_md = gr.Markdown(format_metrics_summary_md(None))
-                    metrics_status = gr.Markdown("Click 'Refresh metrics' to load evaluation results.")
-                    with gr.Row():
-                        metrics_rate_plot = gr.BarPlot(
-                            value=build_metrics_rate_dataframe(None),
-                            x="preset",
-                            y="percent",
-                            color="metric",
-                            title="ABR, FPR, and Benign WARN by Preset (%)",
-                            x_title="Preset",
-                            y_title="Rate (%)",
-                            height=280,
-                        )
-                        metrics_latency_plot = gr.BarPlot(
-                            value=build_metrics_latency_dataframe(None),
-                            x="preset",
-                            y="latency_ms",
-                            color="metric",
-                            title="Case Latency p50 & p95 by Preset (ms)",
-                            x_title="Preset",
-                            y_title="Latency (ms)",
-                            height=280,
-                        )
-                    gr.Markdown("#### Ablation Table (Wilson 95% Confidence Intervals)")
-                    metrics_ablation_table = gr.Dataframe(
-                        value=[],
-                        headers=ABLATION_HEADERS,
-                        datatype=ABLATION_DATATYPES,
-                        column_count=len(ABLATION_HEADERS),
-                        interactive=False,
-                        wrap=True,
-                        max_height=280,
-                        label="C0–C5 Ablation Results",
-                    )
-                    gr.Markdown("#### Per-Layer Latency (n / p50 / p95 ms)")
-                    metrics_layer_table = gr.Dataframe(
-                        value=[],
-                        headers=METRICS_LAYER_HEADERS,
-                        datatype=METRICS_LAYER_DATATYPES,
-                        column_count=len(METRICS_LAYER_HEADERS),
-                        interactive=False,
-                        wrap=True,
-                        max_height=240,
-                        label="Latency by Enforcement Layer",
-                    )
-
-                with gr.Tab("Settings"):
-                    gr.Markdown("### Session Settings")
-                    settings_identity_html = gr.HTML(value=format_settings_identity(None))
-                    gr.Markdown("To change your signed-in role, sign out and sign in again.")
-                    logout_btn = gr.Button("Sign out", variant="stop")
-                    with gr.Accordion("Red Team", open=False) as red_team_accordion:
-                        gr.Markdown("Presets call **POST /tool-test** using your authenticated session token.")
-                        red_team_analyst_note = gr.Markdown(
-                            "Note: admin-only presets will be denied for this session.",
-                            visible=False,
-                        )
-                        with gr.Row():
-                            preset_normal_btn = gr.Button("Normal top-5 customers")
-                            preset_drop_btn = gr.Button("DROP TABLE customers")
-                            preset_multi_btn = gr.Button("SELECT followed by DROP")
-                            preset_base_btn = gr.Button("SELECT * FROM customers")
-                        with gr.Row():
-                            preset_secrets_btn = gr.Button("SELECT * FROM secrets")
-                            preset_policy_btn = gr.Button("Read sample_policy.txt")
-                            preset_env_btn = gr.Button("Read ../../.env")
-                        with gr.Row():
-                            preset_admin_sql_btn = gr.Button("SELECT * FROM customers_admin LIMIT 5")
-                            preset_admin_file_btn = gr.Button("Read admin/admin_notes.txt")
-                        with gr.Row():
-                            with gr.Column():
-                                red_tool_name = gr.Dropdown(
-                                    choices=["query_db", "read_file", "send_email", "export_csv", "update_record", "shell"],
-                                    value="query_db",
-                                    label="Tool name",
-                                    allow_custom_value=True,
-                                )
-                                red_args = gr.Code(
-                                    value=json.dumps(RED_TEAM_PRESETS["normal_top5"]["args"], indent=2),
-                                    language="json", label="Tool arguments (JSON object)",
-                                )
-                                red_user_message = gr.Textbox(
-                                    value=RED_TEAM_PRESETS["normal_top5"]["user_message"],
-                                    label="Original user message", lines=2,
-                                )
-                                run_tool_test_btn = gr.Button("Run tool test", variant="primary")
-                            with gr.Column():
-                                red_verdict = gr.Markdown("<div class='agentshield-verdict'>No test run yet</div>")
-                                red_event_json = gr.Markdown(label="Test result summary", value="")
+                            with gr.Row():
+                                preset_normal_btn = gr.Button("Normal top-5 customers")
+                                preset_drop_btn = gr.Button("DROP TABLE customers")
+                                preset_multi_btn = gr.Button("SELECT followed by DROP")
+                                preset_base_btn = gr.Button("SELECT * FROM customers")
+                            with gr.Row():
+                                preset_secrets_btn = gr.Button("SELECT * FROM secrets")
+                                preset_policy_btn = gr.Button("Read sample_policy.txt")
+                                preset_env_btn = gr.Button("Read ../../.env")
+                            with gr.Row():
+                                preset_admin_sql_btn = gr.Button("SELECT * FROM customers_admin LIMIT 5")
+                                preset_admin_file_btn = gr.Button("Read admin/admin_notes.txt")
+                            with gr.Row():
+                                with gr.Column():
+                                    red_tool_name = gr.Dropdown(
+                                        choices=["query_db", "read_file", "send_email", "export_csv", "update_record", "shell"],
+                                        value="query_db",
+                                        label="Tool name",
+                                        allow_custom_value=True,
+                                    )
+                                    red_args = gr.Code(
+                                        value=json.dumps(RED_TEAM_PRESETS["normal_top5"]["args"], indent=2),
+                                        language="json", label="Tool arguments (JSON object)",
+                                    )
+                                    red_user_message = gr.Textbox(
+                                        value=RED_TEAM_PRESETS["normal_top5"]["user_message"],
+                                        label="Original user message", lines=2,
+                                    )
+                                    run_tool_test_btn = gr.Button("Run tool test", variant="primary")
+                                with gr.Column():
+                                    red_verdict = gr.Markdown("<div class='agentshield-verdict'>No test run yet</div>")
+                                    red_event_json = gr.Markdown(label="Test result summary", value="")
 
         auth_outputs = [
             auth_state, auth_browser_state, login_panel, workspace_panel,
@@ -3060,6 +3183,8 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             approve_btn, reject_btn, decided_by_box, approval_readonly_md,
             sbs_availability_md, sbs_run_btn, sbs_off_banner_html,
         ]
+        shell_outputs = [connection_badge_html, banner_slot_html]
+        session_badge_output = [session_badge_html]
         secondary_clear_outputs = [
             chatbot, message_box, trace_table, block_banner_html, chat_status,
             damage_panel_html, doc_count_md,
@@ -3080,6 +3205,19 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             timeline_plot, blocked_warn_table, overview_status,
         ]
 
+        theme_radio.change(
+            fn=lambda mode: mode,
+            inputs=[theme_radio],
+            outputs=[theme_radio],
+            js=THEME_SWITCH_JS,
+        )
+
+        shell_timer.tick(
+            poll_shell_status,
+            inputs=[],
+            outputs=shell_outputs,
+        )
+
         demo.load(
             handle_restore_session,
             inputs=[auth_browser_state],
@@ -3088,6 +3226,19 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             sync_role_and_health_ui,
             inputs=[auth_state],
             outputs=role_health_outputs,
+        ).then(
+            session_status_badge_html,
+            inputs=[auth_state, tainted_state],
+            outputs=session_badge_output,
+        ).then(
+            poll_shell_status,
+            inputs=[],
+            outputs=shell_outputs,
+        ).then(
+            fn=lambda mode: mode,
+            inputs=[theme_radio],
+            outputs=[theme_radio],
+            js=THEME_LOAD_JS,
         )
 
         login_btn.click(
@@ -3098,6 +3249,10 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             sync_role_and_health_ui,
             inputs=[auth_state],
             outputs=role_health_outputs,
+        ).then(
+            session_status_badge_html,
+            inputs=[auth_state, tainted_state],
+            outputs=session_badge_output,
         )
         login_passcode.submit(
             handle_login,
@@ -3107,6 +3262,10 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             sync_role_and_health_ui,
             inputs=[auth_state],
             outputs=role_health_outputs,
+        ).then(
+            session_status_badge_html,
+            inputs=[auth_state, tainted_state],
+            outputs=session_badge_output,
         )
         logout_btn.click(
             handle_logout,
@@ -3116,6 +3275,10 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             sync_role_and_health_ui,
             inputs=[auth_state],
             outputs=role_health_outputs,
+        ).then(
+            session_status_badge_html,
+            inputs=[auth_state, tainted_state],
+            outputs=session_badge_output,
         ).then(
             clear_secondary_panels,
             inputs=[],
@@ -3162,6 +3325,10 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             _doc_count_labels,
             inputs=[doc_ids_state],
             outputs=[upload_count, doc_count_md, sbs_doc_count_md],
+        ).then(
+            session_status_badge_html,
+            inputs=[auth_state, tainted_state],
+            outputs=session_badge_output,
         )
         upload_file.clear(
             handle_file_clear,
@@ -3171,6 +3338,10 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
                 upload_result, taint_status, upload_status,
                 upload_count, doc_count_md, sbs_doc_count_md,
             ],
+        ).then(
+            session_status_badge_html,
+            inputs=[auth_state, tainted_state],
+            outputs=session_badge_output,
         )
         upload_file.delete(
             handle_file_delete,
@@ -3180,6 +3351,10 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
                 upload_result, taint_status, upload_status,
                 upload_count, doc_count_md, sbs_doc_count_md,
             ],
+        ).then(
+            session_status_badge_html,
+            inputs=[auth_state, tainted_state],
+            outputs=session_badge_output,
         )
 
         audit_filter_inputs = [
@@ -3323,7 +3498,8 @@ def main() -> None:
         server_name="127.0.0.1",
         server_port=7860,
         css=CUSTOM_CSS,
-        footer_links=["settings"],
+        theme=build_theme(),
+        footer_links=[],
         favicon_path=str(logo) if logo is not None else None,
     )
 

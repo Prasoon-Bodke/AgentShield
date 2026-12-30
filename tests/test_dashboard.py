@@ -2203,3 +2203,42 @@ def test_batch4_system_states_and_metrics_empty_state() -> None:
 def test_batch4_dashboard_builds_cleanly() -> None:
     demo = dashboard.build_dashboard()
     assert demo is not None
+
+
+def test_login_background_html_and_fallbacks(tmp_path: Path) -> None:
+    anim_file = tmp_path / "anim.webp"
+    static_file = tmp_path / "static.webp"
+    missing_file = tmp_path / "missing.webp"
+    anim_file.write_bytes(b"RIFFanimWEBP")
+    static_file.write_bytes(b"RIFFstaticWEBP")
+
+    markup = dashboard.build_login_background_html(anim_path=anim_file, static_path=static_file)
+    assert 'class="as-login-bg"' in markup
+    assert 'aria-hidden="true"' in markup
+    assert 'class="as-login-bg-overlay"' in markup
+    assert 'media="(prefers-reduced-motion: reduce)"' in markup
+    assert "data:image/webp;base64," in markup
+    assert "<picture>" in markup
+
+    assert dashboard.build_login_background_html(anim_path=missing_file, static_path=missing_file) == ""
+    only_static = dashboard.build_login_background_html(anim_path=missing_file, static_path=static_file)
+    assert 'class="as-login-bg-media"' in only_static
+    assert "<picture>" not in only_static
+
+
+def test_login_background_mounted_and_styled() -> None:
+    assert dashboard.LOGIN_BG_ANIM_PATH.is_file()
+    assert dashboard.LOGIN_BG_STATIC_PATH.is_file()
+    css = dashboard.CUSTOM_CSS
+    assert ".as-login-bg-media" in css
+    assert "opacity: 0.18;" in css
+    assert ".as-login-bg-overlay" in css
+    assert "@media (prefers-reduced-motion: reduce)" in css
+
+    demo = dashboard.build_dashboard()
+    login_group = next(
+        c for c in demo.blocks.values() if getattr(c, "elem_id", None) == "agentshield-login-page"
+    )
+    child_classes = [" ".join(getattr(child, "elem_classes", []) or []) for child in login_group.children]
+    assert any("as-login-bg-wrap" in cls for cls in child_classes)
+    assert any("as-login-card" in cls for cls in child_classes)

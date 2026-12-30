@@ -72,6 +72,8 @@ load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env")
 
 APP_TITLE = "AgentShield"
 LOGO_PATH = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
+LOGIN_BG_ANIM_PATH = Path(__file__).resolve().parent.parent / "assets" / "login-shield-bg.webp"
+LOGIN_BG_STATIC_PATH = Path(__file__).resolve().parent.parent / "assets" / "login-shield-static.webp"
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 DEFAULT_LOGIN_ROLE = "analyst"
 BROWSER_STATE_STORAGE_KEY = "agentshield_auth"
@@ -346,17 +348,52 @@ def get_logo_path(logo_path: Path | None = None) -> Path | None:
         return None
 
 
-def _logo_data_uri(logo_path: Path | None = None) -> str:
-    """Return a base64 data URI for the logo when the file exists, else empty text."""
-    resolved = get_logo_path(logo_path)
-    if resolved is None:
+def _image_data_uri(path: Path | None, default_mime: str = "image/png") -> str:
+    """Return a base64 data URI for an image file when present, else empty text."""
+    if path is None:
         return ""
     try:
-        encoded = base64.b64encode(resolved.read_bytes()).decode("ascii")
-        mime = mimetypes.guess_type(resolved.name)[0] or "image/png"
+        if not path.is_file():
+            return ""
+        encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+        mime = mimetypes.guess_type(path.name)[0] or default_mime
         return f"data:{mime};base64,{encoded}"
     except OSError:
         return ""
+
+
+def _logo_data_uri(logo_path: Path | None = None) -> str:
+    """Return a base64 data URI for the logo when the file exists, else empty text."""
+    return _image_data_uri(get_logo_path(logo_path), default_mime="image/png")
+
+
+def build_login_background_html(
+    anim_path: Path | None = None,
+    static_path: Path | None = None,
+) -> str:
+    """Render the subtle login shield background with reduced-motion static fallback."""
+    anim_file = Path(anim_path) if anim_path is not None else LOGIN_BG_ANIM_PATH
+    static_file = Path(static_path) if static_path is not None else LOGIN_BG_STATIC_PATH
+    anim_uri = _image_data_uri(anim_file, default_mime="image/webp")
+    static_uri = _image_data_uri(static_file, default_mime="image/webp")
+    if not anim_uri and not static_uri:
+        return ""
+    if anim_uri and static_uri:
+        media_html = (
+            "<picture>"
+            f'<source media="(prefers-reduced-motion: reduce)" srcset="{static_uri}" />'
+            f'<img class="as-login-bg-media" src="{anim_uri}" alt="" decoding="async" />'
+            "</picture>"
+        )
+    else:
+        src_uri = anim_uri or static_uri
+        media_html = f'<img class="as-login-bg-media" src="{src_uri}" alt="" decoding="async" />'
+    return (
+        '<div class="as-login-bg" aria-hidden="true">'
+        f"{media_html}"
+        '<div class="as-login-bg-overlay"></div>'
+        "</div>"
+    )
 
 
 def build_header_html(logo_path: Path | None = None) -> str:
@@ -451,15 +488,19 @@ def format_model_banner(data: dict[str, Any] | None, error: str | None = None) -
     if status == "unavailable":
         return system_states.render_models_unavailable_banner()
     return ""
-
-
 def poll_shell_status(
+    auth_state: dict[str, Any] | None,
     *,
     api_url: str | None = None,
     client: httpx.Client | None = None,
 ) -> tuple[str, str]:
-    """Poll /health and /model-status for the header connection dot and banner slot."""
+    """Poll backend status only for authenticated sessions."""
+
+    if not isinstance(auth_state, dict) or not auth_state.get("token"):
+        return "", ""
+
     _flags, health_err = fetch_health_flags(api_url=api_url, client=client)
+
     if not health_err:
         connection = "connected"
     elif (
@@ -470,11 +511,12 @@ def poll_shell_status(
         connection = "offline"
     else:
         connection = "reconnecting"
+
     if connection == "offline":
         return connection_status_html(connection), system_states.render_backend_unreachable_banner()
+
     model_data, model_err = fetch_model_status(api_url=api_url, client=client)
     return connection_status_html(connection), format_model_banner(model_data, model_err)
-
 
 def _browser_state_secret() -> str | None:
     """Return optional BrowserState encryption key from env, or None for Gradio's random key."""
@@ -4433,13 +4475,14 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
 
             events_timer = gr.Timer(value=LIVE_POLL_INTERVAL_SECONDS, active=False)
             approval_timer = gr.Timer(value=APPROVAL_POLL_INTERVAL_SECONDS, active=False)
-            shell_timer = gr.Timer(value=SHELL_POLL_INTERVAL_SECONDS, active=True)
+            shell_timer = gr.Timer(value=SHELL_POLL_INTERVAL_SECONDS, active=False)
 
             with gr.Group(
                 visible=True,
                 elem_id="agentshield-login-page",
                 elem_classes=["agentshield-login-card", "as-login-page"],
             ) as login_panel:
+                gr.HTML(build_login_background_html(), elem_classes=["as-login-bg-wrap"])
                 with gr.Column(elem_id="agentshield-login-card", elem_classes=["as-login-card"]):
                     gr.HTML(build_login_header_html(logo_path), elem_classes=["as-login-head-wrap"])
                     login_role = gr.Dropdown(
@@ -4983,10 +5026,10 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
         )
 
         shell_timer.tick(
-            poll_shell_status,
-            inputs=[],
-            outputs=shell_outputs,
-        )
+    poll_shell_status,
+    inputs=[auth_state],
+    outputs=shell_outputs,
+    )
 
         demo.load(
             fn=None,
@@ -5046,7 +5089,7 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             outputs=documents_sync_outputs,
         ).then(
             poll_shell_status,
-            inputs=[],
+            inputs=[auth_state],
             outputs=shell_outputs,
         ).then(
             fn=lambda mode: mode,

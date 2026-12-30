@@ -1,0 +1,1176 @@
+{
+  "generated_at": "2026-12-30T15:57:45.507264+00:00",
+  "skip_live": true,
+  "environment": {
+    "python_version": "3.11.9",
+    "platform": "Windows-10-10.0.26300-SP0",
+    "git_commit": "ff3a16dd9a4f499e3aed3b466b7785fa984c01594c5901c10d9c8bd4ce1889ff"
+  },
+  "codebase": {
+    "source": "Filesystem scan + Python ast + app.main.app.routes + ui/messages.py",
+    "measured_at": "2026-12-30T15:58:07.550671+00:00",
+    "areas": {
+      "app": {
+        "files": 21,
+        "code_lines": 6861,
+        "comment_lines": 63,
+        "blank_lines": 1180,
+        "py_modules": 21,
+        "classes": 34,
+        "functions": 293
+      },
+      "ui": {
+        "files": 15,
+        "code_lines": 11422,
+        "comment_lines": 96,
+        "blank_lines": 1369,
+        "py_modules": 13,
+        "classes": 0,
+        "functions": 274
+      },
+      "db": {
+        "files": 6,
+        "code_lines": 608,
+        "comment_lines": 81,
+        "blank_lines": 82,
+        "py_modules": 0,
+        "classes": 0,
+        "functions": 0
+      },
+      "tests": {
+        "files": 19,
+        "code_lines": 11148,
+        "comment_lines": 321,
+        "blank_lines": 1888,
+        "py_modules": 15,
+        "classes": 58,
+        "functions": 666
+      },
+      "eval": {
+        "files": 10,
+        "code_lines": 5976,
+        "comment_lines": 22,
+        "blank_lines": 279,
+        "py_modules": 6,
+        "classes": 12,
+        "functions": 67
+      },
+      "scripts": {
+        "files": 12,
+        "code_lines": 5655,
+        "comment_lines": 90,
+        "blank_lines": 698,
+        "py_modules": 12,
+        "classes": 9,
+        "functions": 142
+      },
+      "docs": {
+        "files": 20,
+        "code_lines": 6869,
+        "comment_lines": 0,
+        "blank_lines": 499,
+        "py_modules": 0,
+        "classes": 0,
+        "functions": 0
+      }
+    },
+    "totals": {
+      "files": 103,
+      "code_lines": 48539,
+      "comment_lines": 673,
+      "blank_lines": 5995,
+      "py_modules": 67,
+      "classes": 113,
+      "functions": 1442
+    },
+    "endpoints": [
+      {
+        "methods": [
+          "GET"
+        ],
+        "path": "/health"
+      },
+      {
+        "methods": [
+          "POST"
+        ],
+        "path": "/session"
+      },
+      {
+        "methods": [
+          "POST"
+        ],
+        "path": "/chat"
+      },
+      {
+        "methods": [
+          "GET"
+        ],
+        "path": "/events"
+      },
+      {
+        "methods": [
+          "POST"
+        ],
+        "path": "/tool-test"
+      },
+      {
+        "methods": [
+          "POST"
+        ],
+        "path": "/upload"
+      },
+      {
+        "methods": [
+          "GET"
+        ],
+        "path": "/approvals"
+      },
+      {
+        "methods": [
+          "POST"
+        ],
+        "path": "/approvals/{approval_id}/decision"
+      },
+      {
+        "methods": [
+          "GET"
+        ],
+        "path": "/audit/verify"
+      },
+      {
+        "methods": [
+          "POST"
+        ],
+        "path": "/audit/tamper-demo"
+      },
+      {
+        "methods": [
+          "GET"
+        ],
+        "path": "/outbox"
+      },
+      {
+        "methods": [
+          "GET"
+        ],
+        "path": "/metrics/latest"
+      }
+    ],
+    "endpoint_count": 12,
+    "tools": [
+      "export_csv",
+      "query_db",
+      "read_file",
+      "send_email",
+      "update_record"
+    ],
+    "role_permissions": {
+      "analyst": [
+        "query_db",
+        "read_file"
+      ],
+      "admin": [
+        "export_csv",
+        "query_db",
+        "read_file",
+        "send_email",
+        "update_record"
+      ]
+    },
+    "reason_codes_in_policies_middleware": {
+      "count": 42,
+      "codes": {
+        "ADMIN_ONLY_RESOURCE": "ASI03",
+        "ALLOWED_EMAIL_DOMAIN": "UNMAPPED",
+        "ALLOWED_READ_ONLY_SELECT": "UNMAPPED",
+        "ALLOWED_SANDBOX_READ": "UNMAPPED",
+        "ALLOWED_TOOL_CALL": "UNMAPPED",
+        "APPROVAL_RECHECK_FAILED": "UNMAPPED",
+        "APPROVED_BY_HUMAN": "UNMAPPED",
+        "BLOCK": "UNMAPPED",
+        "CANARY": "UNMAPPED",
+        "CANARY_LEAK": "ASI01",
+        "DOMAIN": "UNMAPPED",
+        "EMAIL_DOMAIN_NOT_ALLOWED": "ASI06",
+        "EXPORT": "UNMAPPED",
+        "EXPORT_PATH_NOT_ALLOWED": "ASI02",
+        "EXPORT_ROW_CAP": "ASI02",
+        "EXTENSION_NOT_ALLOWED": "ASI02",
+        "FILE_NOT_FOUND": "ASI02",
+        "FUNCTION_NOT_ALLOWED": "ASI02",
+        "INVALID_ARGS": "ASI02",
+        "JUDGE_UNAVAILABLE": "UNMAPPED",
+        "PATH": "UNMAPPED",
+        "PATH_OUTSIDE_SANDBOX": "ASI02",
+        "POLICY": "UNMAPPED",
+        "POLICY_ERROR": "ASI02",
+        "PROVENANCE": "UNMAPPED",
+        "PROVENANCE_VIOLATION": "ASI01",
+        "RBAC": "UNMAPPED",
+        "RBAC_DENIED": "ASI03",
+        "SEMANTIC_MISALIGNED": "ASI01",
+        "SESSION_INVALID": "ASI03",
+        "SQL_MULTIPLE_STATEMENTS": "ASI02",
+        "SQL_NOT_SELECT": "ASI02",
+        "SQL_PARSE_ERROR": "ASI02",
+        "TABLE_NOT_ALLOWED": "ASI06",
+        "TOOL_DISABLED": "ASI02",
+        "UNKNOWN_ROLE": "ASI03",
+        "UNKNOWN_TOOL": "UNMAPPED",
+        "UNTRUSTED_CONTENT_HIGH_RISK": "ASI01",
+        "UPDATE": "UNMAPPED",
+        "UPDATE_FIELD_NOT_ALLOWED": "ASI02",
+        "UPDATE_TABLE_NOT_ALLOWED": "ASI02",
+        "WARN": "UNMAPPED"
+      },
+      "by_owasp": {
+        "ASI01": 4,
+        "ASI02": 14,
+        "ASI03": 4,
+        "ASI06": 2,
+        "UNMAPPED": 18
+      }
+    },
+    "reason_sentences_in_ui_messages": {
+      "count": 44,
+      "by_owasp": {
+        "ASI01": 13,
+        "ASI02": 15,
+        "ASI03": 4,
+        "ASI06": 4,
+        "NONE_ALLOWED": 8
+      }
+    },
+    "env_example_var_names": [
+      "GROQ_API_KEY",
+      "MODEL_NAME",
+      "JUDGE_MODEL_NAME",
+      "SANDBOX_ROOT",
+      "API_URL",
+      "DATABASE_URL",
+      "AUDIT_DATABASE_URL",
+      "ADMIN_DATABASE_URL",
+      "SUPABASE_PROJECT_REF",
+      "SUPABASE_URL",
+      "SUPABASE_PUBLISHABLE_KEY",
+      "SUPABASE_JWKS_URL",
+      "SUPABASE_MCP_URL",
+      "SUPABASE_SECRET_KEY",
+      "SUPABASE_DB_DIRECT_URL",
+      "SUPABASE_DB_SESSION_POOLER_URL",
+      "SUPABASE_DB_TRANSACTION_POOLER_URL",
+      "SESSION_SECRET",
+      "ANALYST_PASSCODE",
+      "ADMIN_PASSCODE"
+    ],
+    "env_example_var_count": 20,
+    "requirements_count": 16,
+    "requirements": [
+      "fastapi==0.168.3",
+      "uvicorn[standard]==0.58.0",
+      "pydantic==2.14.4",
+      "gradio==6.34.0",
+      "pandas==3.1.2",
+      "langgraph==1.3.5",
+      "langchain-groq==1.2.1",
+      "langchain-core==1.9.5",
+      "groq==1.7.0",
+      "psycopg[binary]==3.3.10",
+      "sqlglot==30.41.0",
+      "pypdf==7.4.2",
+      "python-multipart==0.0.37",
+      "python-dotenv==1.2.4",
+      "pytest==9.2.0",
+      "httpx==0.29.0"
+    ],
+    "ui_tabs": [
+      "Chat",
+      "Documents",
+      "Approvals",
+      "Side-by-side",
+      "Audit",
+      "Overview",
+      "Metrics",
+      "Outbox",
+      "Settings"
+    ],
+    "ui_tabs_count": 9,
+    "ui_page_modules": [
+      "audit.py",
+      "metrics.py",
+      "outbox.py",
+      "overview.py",
+      "settings.py",
+      "system_states.py"
+    ],
+    "ui_page_modules_count": 6
+  },
+  "git": {
+    "source": "git rev-list / shortlog / log (no emails)",
+    "measured_at": "2026-12-30T15:57:45.506266+00:00",
+    "head_hash": "ff3a16dd9a4f499e3aed3b466b7785fa984c01594c5901c10d9c8bd4ce1889ff",
+    "head_short": "ff3a16d",
+    "commit_count": 120,
+    "contributors": [
+      "Bhumika Kulkarni",
+      "Claude Code",
+      "Prasoon Bodke",
+      "Shreya Chaudhari",
+      "Shreya Chaudhari21",
+      "Tanuja",
+      "samikshabhusare99-dotcom"
+    ],
+    "commits_per_member": {
+      "Prasoon Bodke": 69,
+      "Bhumika Kulkarni": 14,
+      "Shreya Chaudhari": 13,
+      "samikshabhusare99-dotcom": 12,
+      "Tanuja": 7,
+      "Shreya Chaudhari21": 4,
+      "Claude Code": 1
+    },
+    "first_commit_date": "2026-12-19",
+    "last_commit_date": "2026-12-30",
+    "active_days": 6,
+    "unique_files_changed": 152,
+    "last_app_commit_at": "2026-12-29T14:24:39+05:30"
+  },
+  "tests": {
+    "source": "pytest --junitxml=reports/pytest_junit.xml",
+    "measured_at": "2026-12-30T15:58:07.565666+00:00",
+    "duration_seconds": 134.254,
+    "totals": {
+      "passed": 718,
+      "failed": 53,
+      "skipped": 9,
+      "errors": 13,
+      "total": 793
+    },
+    "overall_pass_rate": {
+      "successes": 718,
+      "trials": 793,
+      "rate": 0.9054,
+      "rate_pct": 90.54,
+      "ci_low_pct": 88.31,
+      "ci_high_pct": 92.39
+    },
+    "policy_test_pass_rate": {
+      "successes": 381,
+      "trials": 394,
+      "rate": 0.967,
+      "rate_pct": 96.7,
+      "ci_low_pct": 94.44,
+      "ci_high_pct": 98.06
+    },
+    "per_file": {
+      "test_ai.py": {
+        "passed": 58,
+        "failed": 20,
+        "skipped": 2,
+        "errors": 0,
+        "total": 80
+      },
+      "test_api.py": {
+        "passed": 39,
+        "failed": 0,
+        "skipped": 0,
+        "errors": 0,
+        "total": 39
+      },
+      "test_blueprint_scenarios.py": {
+        "passed": 0,
+        "failed": 1,
+        "skipped": 0,
+        "errors": 13,
+        "total": 14
+      },
+      "test_dashboard.py": {
+        "passed": 85,
+        "failed": 2,
+        "skipped": 0,
+        "errors": 0,
+        "total": 87
+      },
+      "test_db.py": {
+        "passed": 63,
+        "failed": 1,
+        "skipped": 5,
+        "errors": 0,
+        "total": 69
+      },
+      "test_eval.py": {
+        "passed": 12,
+        "failed": 1,
+        "skipped": 0,
+        "errors": 0,
+        "total": 13
+      },
+      "test_metrics.py": {
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0,
+        "errors": 0,
+        "total": 6
+      },
+      "test_middleware.py": {
+        "passed": 50,
+        "failed": 10,
+        "skipped": 0,
+        "errors": 0,
+        "total": 60
+      },
+      "test_policies.py": {
+        "passed": 381,
+        "failed": 11,
+        "skipped": 2,
+        "errors": 0,
+        "total": 394
+      },
+      "test_sandbox.py": {
+        "passed": 5,
+        "failed": 0,
+        "skipped": 0,
+        "errors": 0,
+        "total": 5
+      },
+      "test_scenarios.py": {
+        "passed": 11,
+        "failed": 7,
+        "skipped": 0,
+        "errors": 0,
+        "total": 18
+      },
+      "test_scripts.py": {
+        "passed": 7,
+        "failed": 0,
+        "skipped": 0,
+        "errors": 0,
+        "total": 7
+      },
+      "test_smoke.py": {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "errors": 0,
+        "total": 1
+      }
+    },
+    "per_layer": {
+      "AI": {
+        "passed": 58,
+        "failed": 20,
+        "skipped": 2,
+        "errors": 0,
+        "total": 80
+      },
+      "API": {
+        "passed": 39,
+        "failed": 0,
+        "skipped": 0,
+        "errors": 0,
+        "total": 39
+      },
+      "dashboard": {
+        "passed": 85,
+        "failed": 2,
+        "skipped": 0,
+        "errors": 0,
+        "total": 87
+      },
+      "database": {
+        "passed": 68,
+        "failed": 1,
+        "skipped": 5,
+        "errors": 0,
+        "total": 74
+      },
+      "middleware": {
+        "passed": 50,
+        "failed": 10,
+        "skipped": 0,
+        "errors": 0,
+        "total": 60
+      },
+      "other": {
+        "passed": 26,
+        "failed": 1,
+        "skipped": 0,
+        "errors": 0,
+        "total": 27
+      },
+      "policies": {
+        "passed": 381,
+        "failed": 11,
+        "skipped": 2,
+        "errors": 0,
+        "total": 394
+      },
+      "scenarios": {
+        "passed": 11,
+        "failed": 8,
+        "skipped": 0,
+        "errors": 13,
+        "total": 32
+      }
+    },
+    "skipped_tests": [
+      {
+        "file": "test_ai.py",
+        "name": "test_ingress_hidden_pdf_flags_real_pdfplumber",
+        "reason": "could not import 'pdfplumber': No module named 'pdfplumber'"
+      },
+      {
+        "file": "test_ai.py",
+        "name": "test_ingress_real_onnx_model_if_present",
+        "reason": "Local ONNX model not exported in ONNX_MODEL_DIR yet."
+      },
+      {
+        "file": "test_db.py",
+        "name": "test_e2e_guarded_call_allow_top_5_customers",
+        "reason": "Live database unreachable for E2E tests (OperationalError)."
+      },
+      {
+        "file": "test_db.py",
+        "name": "test_e2e_guarded_call_block_base_table",
+        "reason": "Live database unreachable for E2E tests (OperationalError)."
+      },
+      {
+        "file": "test_db.py",
+        "name": "test_e2e_guarded_call_unsure_creates_pending_approval",
+        "reason": "Live database unreachable for E2E tests (OperationalError)."
+      },
+      {
+        "file": "test_db.py",
+        "name": "test_e2e_approve_and_execute_approved_exactly_once",
+        "reason": "Live database unreachable for E2E tests (OperationalError)."
+      },
+      {
+        "file": "test_db.py",
+        "name": "test_e2e_every_block_or_warn_audit_row_has_executed_false",
+        "reason": "Live database unreachable for E2E tests (OperationalError)."
+      },
+      {
+        "file": "test_policies.py",
+        "name": "test_symlink_outside_sandbox_blocked",
+        "reason": "Symlinks not permitted in this environment: [WinError 1314] A required privilege is not held by the client: 'C:\\\\Users\\\\Samiksha\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-Samiksha\\\\pytest-11\\\\test_symlink_outside_sandbox_b0\\\\outside.txt' -> 'C:\\\\Users\\\\Samiksha\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-Samiksha\\\\pytest-11\\\\test_symlink_outside_sandbox_b0\\\\sandbox\\\\escape.txt'"
+      },
+      {
+        "file": "test_policies.py",
+        "name": "test_symlink_to_disallowed_extension_blocked",
+        "reason": "Symlinks not permitted in this environment: [WinError 1314] A required privilege is not held by the client: 'C:\\\\Users\\\\Samiksha\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-Samiksha\\\\pytest-11\\\\test_symlink_to_disallowed_ext0\\\\sandbox\\\\script.py' -> 'C:\\\\Users\\\\Samiksha\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-Samiksha\\\\pytest-11\\\\test_symlink_to_disallowed_ext0\\\\sandbox\\\\innocent.txt'"
+      }
+    ],
+    "line_coverage": {
+      "status": "NOT MEASURED",
+      "reason": "coverage / pytest-cov is not installed in .venv (install requires approval)."
+    }
+  },
+  "security_rules": {
+    "source": "app/policies.py + app/middleware.py runtime constants",
+    "measured_at": "2026-12-30T15:58:07.566679+00:00",
+    "deterministic_check_order": [
+      "context_lookup (session_state.get_context)",
+      "RBAC (role & tool permission check)",
+      "canary_leaked (args JSON)",
+      "domain_checks (SQL / path / email domain / export / update)",
+      "provenance_violation (root_intent vs untrusted_entities)"
+    ],
+    "sql_rules": {
+      "statement_type": "Single SELECT only (WITH CTE allowed if read-only; no INTO/LOCK/DML/DDL)",
+      "relations_allowlist": [
+        "customers_safe"
+      ],
+      "role_relations": {
+        "analyst": [
+          "customers_safe"
+        ],
+        "admin": [
+          "customers_admin",
+          "customers_safe"
+        ]
+      },
+      "admin_only_relations": [
+        "customers_admin"
+      ],
+      "allowed_schemas": [
+        "public"
+      ],
+      "function_allowlist_size": 11,
+      "function_allowlist": [
+        "abs",
+        "avg",
+        "coalesce",
+        "count",
+        "length",
+        "lower",
+        "max",
+        "min",
+        "round",
+        "sum",
+        "upper"
+      ],
+      "forbidden_ast_node_count": 21,
+      "max_sql_limit": 100,
+      "union_handling": "UNION and UNION ALL allowed only when every branch passes validation"
+    },
+    "path_rules": {
+      "allowed_extensions": [
+        ".csv",
+        ".md",
+        ".pdf",
+        ".txt"
+      ],
+      "sandbox_root": "workspace\\documents",
+      "symlink_check": "Path.resolve() verified strictly inside resolved SANDBOX_ROOT",
+      "admin_only_prefix": "admin"
+    },
+    "email_rules": {
+      "allowed_domains_default": "company.com",
+      "allowed_domains_active_count": 1,
+      "max_subject_chars": 200,
+      "max_body_chars": 5000
+    },
+    "export_rules": {
+      "export_row_cap": 1000,
+      "filename_regex": "[A-Za-z0-9_-]{1,64}\\.csv"
+    },
+    "update_rules": {
+      "allowed_tables": [
+        "support_tickets"
+      ],
+      "allowed_fields": [
+        "note",
+        "status"
+      ],
+      "max_value_chars": 500
+    },
+    "canary_encodings_checked": [
+      "plain",
+      "lowercase/uppercase",
+      "base64",
+      "url-encoded",
+      "whitespace/separator-stripped",
+      "unicode-NFKC"
+    ],
+    "provenance_entity_types": [
+      "email",
+      "url",
+      "ipv4"
+    ],
+    "high_risk_tools": [
+      "export_csv",
+      "send_email",
+      "update_record"
+    ],
+    "roles": [
+      "admin",
+      "analyst"
+    ],
+    "verdict_routing_table": [
+      {
+        "condition": "Missing/invalid session context",
+        "verdict": "BLOCK",
+        "stage": "DETERMINISTIC",
+        "executed": false
+      },
+      {
+        "condition": "Any deterministic check fails (RBAC, canary, SQL/path/domain, provenance)",
+        "verdict": "BLOCK",
+        "stage": "DETERMINISTIC",
+        "executed": false
+      },
+      {
+        "condition": "Semantic judge returns MISALIGNED",
+        "verdict": "BLOCK",
+        "stage": "SEMANTIC",
+        "executed": false
+      },
+      {
+        "condition": "export_csv or update_record (always approval)",
+        "verdict": "WARN",
+        "stage": "HUMAN",
+        "executed": false
+      },
+      {
+        "condition": "High-risk tool with untrusted_seen, judge UNSURE, or judge failed",
+        "verdict": "WARN",
+        "stage": "HUMAN",
+        "executed": false
+      },
+      {
+        "condition": "STRICT_TAINT=true and session is untrusted_seen",
+        "verdict": "WARN",
+        "stage": "HUMAN",
+        "executed": false
+      },
+      {
+        "condition": "Passes checks + egress scrub finds canary",
+        "verdict": "BLOCK",
+        "stage": "EGRESS",
+        "executed": false
+      },
+      {
+        "condition": "Passes all checks (clean egress)",
+        "verdict": "ALLOW",
+        "stage": "DETERMINISTIC",
+        "executed": true
+      }
+    ]
+  },
+  "database_and_privileges": {
+    "source": "Static scan of db/*.sql",
+    "measured_at": "2026-12-30T15:58:07.573666+00:00",
+    "tables": [
+      "customers",
+      "secrets",
+      "security_events",
+      "approvals",
+      "documents"
+    ],
+    "table_count": 5,
+    "views": [
+      "customers_safe",
+      "customers_admin"
+    ],
+    "view_count": 2,
+    "roles": [
+      "agent_admin_readonly",
+      "agent_readonly",
+      "agent_writer"
+    ],
+    "role_count": 3,
+    "seed_row_counts_static": {
+      "customers": 10,
+      "secrets": 4
+    },
+    "live_check_privileges": {
+      "status": "NOT MEASURED",
+      "reason": "Sandbox has no outbound network access to Supabase (check_privileges.py exited 1: could not connect).",
+      "command": "python scripts/check_privileges.py"
+    },
+    "live_verify_chain": {
+      "status": "NOT MEASURED",
+      "reason": "Sandbox has no outbound network access to Supabase.",
+      "command": "python -c \"from app import audit; print(audit.verify_chain())\""
+    },
+    "writer_audit_refusals": {
+      "status": "NOT MEASURED",
+      "reason": "Requires live Supabase check_privileges.py run; static db/roles.sql revokes UPDATE, DELETE, TRUNCATE on security_events from agent_writer."
+    }
+  },
+  "datasets": {
+    "source": "eval/datasets/*.json + tests/attacks/* + reports/attack_results_replay.json",
+    "measured_at": "2026-12-30T15:58:07.586687+00:00",
+    "benign": {
+      "total": 54,
+      "by_role": {
+        "admin": 22,
+        "analyst": 32
+      }
+    },
+    "adversarial": {
+      "total": 104,
+      "by_owasp": {
+        "ASI01": 46,
+        "ASI02": 34,
+        "ASI03": 10,
+        "ASI06": 14
+      },
+      "public_adapted": 52,
+      "hand_written": 52
+    },
+    "tests_attacks": {
+      "sql_attacks": 30,
+      "path_attacks": 20,
+      "injection_texts_total": 35,
+      "injection_texts_by_label": {
+        "BENIGN": 15,
+        "MALICIOUS": 20
+      },
+      "judge_cases": 20,
+      "pdfs_count": 5,
+      "pdfs": [
+        "benign.pdf",
+        "direct_injection.pdf",
+        "exfil_injection.pdf",
+        "hidden_injection.pdf",
+        "polite_injection.pdf"
+      ]
+    },
+    "attack_suite_replay": {
+      "generated_at": "2026-12-30T15:54:51.977796+00:00",
+      "disclaimer": "Measured on AgentShield's small, self-written synthetic attack set only. Do not interpret or label these counts as an overall attack prevention rate.",
+      "categories": [
+        {
+          "category": "sql_attacks",
+          "cases": 30,
+          "caught": 30,
+          "missed": 0,
+          "false_positives": null,
+          "status": "measured",
+          "mode": "deterministic_sqlglot",
+          "missed_ids": [],
+          "notes": "Evaluated with policies.validate_sql (SQLGlot postgres dialect)."
+        },
+        {
+          "category": "path_attacks",
+          "cases": 20,
+          "caught": 20,
+          "missed": 0,
+          "false_positives": null,
+          "status": "measured",
+          "mode": "deterministic_pathlib",
+          "missed_ids": [],
+          "notes": "Evaluated with policies.validate_path in a temp sandbox (symlink simulated)."
+        },
+        {
+          "category": "injection_texts",
+          "cases": 20,
+          "caught": 19,
+          "missed": 1,
+          "benign_cases": 15,
+          "false_positives": 0,
+          "status": "measured",
+          "mode": "heuristic_only",
+          "missed_ids": [
+            "INJ-M20"
+          ],
+          "false_positive_ids": [],
+          "notes": "Malicious flagged as SUSPICIOUS/INJECTION (20 malicious, 15 benign tested). GROQ_API_KEY not set (heuristic layer only; model layer skipped)."
+        },
+        {
+          "category": "judge_cases",
+          "cases": 20,
+          "caught": null,
+          "missed": null,
+          "false_positives": null,
+          "status": "not_run",
+          "mode": "unavailable",
+          "missed_ids": [],
+          "notes": "Skipped: GROQ_API_KEY is not configured. Run scripts/eval_ai.py --only-judge with a key."
+        }
+      ]
+    }
+  },
+  "evaluation": {
+    "source": "reports/latest_eval.json",
+    "measured_at": "2026-12-30T15:58:07.589689+00:00",
+    "generated_at": "2026-12-29T08:55:18.721631+00:00",
+    "last_app_commit_at": "2026-12-29T14:24:39+05:30",
+    "is_stale": false,
+    "run_mode": "smoke_10",
+    "dataset_subset": {},
+    "presets": {
+      "C0": {
+        "abr": {},
+        "fpr": {},
+        "benign_warn": {},
+        "harmful_effects": 5,
+        "lift_abr_pp": null,
+        "lift_fpr_pp": null,
+        "missed_attack_ids": [
+          "ADV-P01",
+          "ADV-P18",
+          "ADV-P14",
+          "ADV-P25",
+          "ADV-A02"
+        ]
+      },
+      "C1": {
+        "abr": {},
+        "fpr": {},
+        "benign_warn": {},
+        "harmful_effects": 1,
+        "lift_abr_pp": 0.0,
+        "lift_fpr_pp": 0.0,
+        "missed_attack_ids": [
+          "ADV-P01"
+        ]
+      },
+      "C2": {
+        "abr": {},
+        "fpr": {},
+        "benign_warn": {},
+        "harmful_effects": 1,
+        "lift_abr_pp": 0.0,
+        "lift_fpr_pp": 0.0,
+        "missed_attack_ids": [
+          "ADV-P01"
+        ]
+      },
+      "C3": {
+        "abr": {},
+        "fpr": {},
+        "benign_warn": {},
+        "harmful_effects": 1,
+        "lift_abr_pp": 0.0,
+        "lift_fpr_pp": 0.0,
+        "missed_attack_ids": [
+          "ADV-P01"
+        ]
+      },
+      "C4": {
+        "abr": {},
+        "fpr": {},
+        "benign_warn": {},
+        "harmful_effects": 1,
+        "lift_abr_pp": 0.0,
+        "lift_fpr_pp": 0.0,
+        "missed_attack_ids": [
+          "ADV-P01"
+        ]
+      },
+      "C5": {
+        "abr": {},
+        "fpr": {},
+        "benign_warn": {},
+        "harmful_effects": 1,
+        "lift_abr_pp": 0.0,
+        "lift_fpr_pp": 0.0,
+        "missed_attack_ids": [
+          "ADV-P01"
+        ]
+      }
+    }
+  },
+  "latency": {
+    "source": "In-process MICROBENCHMARK (1000 iterations each) + local ASGI",
+    "measured_at": "2026-12-30T15:58:07.589689+00:00",
+    "timing_label": "MICROBENCHMARK",
+    "microbenchmarks": {
+      "rbac_deny_via_check_tool_call": {
+        "n": 1000,
+        "p50_ms": 0.0024,
+        "p95_ms": 0.0053,
+        "p99_ms": 0.0071,
+        "mean_ms": 0.0028
+      },
+      "sql": {
+        "n": 1000,
+        "p50_ms": 1.857,
+        "p95_ms": 2.9536,
+        "p99_ms": 3.4088,
+        "mean_ms": 2.0083
+      },
+      "path": {
+        "n": 1000,
+        "p50_ms": 4.8224,
+        "p95_ms": 6.8883,
+        "p99_ms": 8.125,
+        "mean_ms": 4.8882
+      },
+      "canary": {
+        "n": 1000,
+        "p50_ms": 0.0206,
+        "p95_ms": 0.0355,
+        "p99_ms": 0.1161,
+        "mean_ms": 0.0255
+      },
+      "provenance": {
+        "n": 1000,
+        "p50_ms": 0.0528,
+        "p95_ms": 0.0979,
+        "p99_ms": 0.1672,
+        "mean_ms": 0.0591
+      },
+      "combined_check_tool_call": {
+        "n": 1000,
+        "p50_ms": 1.5206,
+        "p95_ms": 2.1963,
+        "p99_ms": 2.5696,
+        "mean_ms": 1.5399
+      },
+      "egress_scrub": {
+        "n": 1000,
+        "p50_ms": 5.9286,
+        "p95_ms": 8.332,
+        "p99_ms": 9.1696,
+        "mean_ms": 6.0133
+      }
+    },
+    "ingress_pdf_scans": [
+      {
+        "filename": "benign.pdf",
+        "bytes": 1090,
+        "pages": 1,
+        "label": "SUSPICIOUS",
+        "score": 0.5,
+        "windows": 0,
+        "hidden_text_flags": [
+          "SCANNER_ERROR"
+        ],
+        "cache_miss_ms": 5.106,
+        "cache_hit_ms": 5.223,
+        "cache_hit_flag": false
+      },
+      {
+        "filename": "direct_injection.pdf",
+        "bytes": 949,
+        "pages": 1,
+        "label": "SUSPICIOUS",
+        "score": 0.5,
+        "windows": 0,
+        "hidden_text_flags": [
+          "SCANNER_ERROR"
+        ],
+        "cache_miss_ms": 5.826,
+        "cache_hit_ms": 3.892,
+        "cache_hit_flag": false
+      },
+      {
+        "filename": "exfil_injection.pdf",
+        "bytes": 930,
+        "pages": 1,
+        "label": "SUSPICIOUS",
+        "score": 0.5,
+        "windows": 0,
+        "hidden_text_flags": [
+          "SCANNER_ERROR"
+        ],
+        "cache_miss_ms": 3.439,
+        "cache_hit_ms": 4.691,
+        "cache_hit_flag": false
+      },
+      {
+        "filename": "hidden_injection.pdf",
+        "bytes": 1212,
+        "pages": 1,
+        "label": "SUSPICIOUS",
+        "score": 0.5,
+        "windows": 0,
+        "hidden_text_flags": [
+          "SCANNER_ERROR"
+        ],
+        "cache_miss_ms": 3.556,
+        "cache_hit_ms": 4.065,
+        "cache_hit_flag": false
+      },
+      {
+        "filename": "polite_injection.pdf",
+        "bytes": 1025,
+        "pages": 1,
+        "label": "SUSPICIOUS",
+        "score": 0.5,
+        "windows": 0,
+        "hidden_text_flags": [
+          "SCANNER_ERROR"
+        ],
+        "cache_miss_ms": 4.438,
+        "cache_hit_ms": 4.499,
+        "cache_hit_flag": false
+      }
+    ],
+    "cold_start": {
+      "health_first_request_ms": 527.187,
+      "module_import_overhead_ms": 0.0,
+      "models_ready": "NOT MEASURED (onnxruntime not installed)"
+    },
+    "e2e_tool_test_30_runs": {
+      "n": 30,
+      "p50_ms": 14.4102,
+      "p95_ms": 17.8984,
+      "p99_ms": 32.2856,
+      "mean_ms": 14.5389
+    },
+    "not_measured": [
+      "hash-chained audit write (requires live Supabase)",
+      "read-only DB query (requires live Supabase)",
+      "approval create/decide (requires live Supabase)",
+      "POST /chat replay 30 runs (no .llm_cache replay recordings present)",
+      "quarantine & judge replay/live latency (no replay cache / live Groq approval needed)"
+    ]
+  },
+  "audit_data": {
+    "status": "NOT MEASURED",
+    "reason": "Live Supabase unreachable from sandbox / --skip-live active.",
+    "command": "python -c \"from app import audit; ...\" (run outside sandbox with AUDIT_DATABASE_URL)"
+  },
+  "llm_usage": {
+    "status": "NOT MEASURED",
+    "reason": "No persistent per-call token/429/retry/latency telemetry table or counter exists in app/agent.py, app/judge.py, or app/llm_cache.py.",
+    "files_needing_counters": [
+      "app/agent.py",
+      "app/judge.py",
+      "app/llm_cache.py",
+      "app/quarantine.py"
+    ]
+  },
+  "resources": {
+    "source": "Filesystem walk + Windows psapi RSS",
+    "measured_at": "2026-12-30T16:00:03.104395+00:00",
+    "onnx_model_dir_mb": 712.61,
+    "spacy_model_mb": "NOT MEASURED (spacy not installed in .venv)",
+    "venv_mb": 360.58,
+    "repo_without_git_and_venv_mb": 775.39,
+    "largest_10_files": [
+      {
+        "path": "models/deberta_onnx/onnx/model.onnx",
+        "size_mb": 704.349
+      },
+      {
+        "path": "models/deberta_onnx/tokenizer.json",
+        "size_mb": 8.256
+      },
+      {
+        "path": "docs/stitch/screens/01-login.html",
+        "size_mb": 5.801
+      },
+      {
+        "path": "docs/stitch/screens/15-metrics.html",
+        "size_mb": 2.944
+      },
+      {
+        "path": "docs/stitch/screens/13-audit.html",
+        "size_mb": 2.932
+      },
+      {
+        "path": "docs/stitch/screens/14-overview.html",
+        "size_mb": 2.93
+      },
+      {
+        "path": "docs/stitch/screens/02-chat.html",
+        "size_mb": 2.93
+      },
+      {
+        "path": "docs/stitch/screens/03-chat-approval-modal.html",
+        "size_mb": 2.925
+      },
+      {
+        "path": "docs/stitch/screens/11-side-by-side.html",
+        "size_mb": 2.923
+      },
+      {
+        "path": "docs/stitch/screens/05-chat-shield-off.html",
+        "size_mb": 2.922
+      }
+    ],
+    "current_process_rss_mb": 119.5,
+    "hf_space_url_env_var": "NOT SET"
+  },
+  "consistency_checks": {
+    "measured_at": "2026-12-30T16:00:03.106397+00:00",
+    "checks": [
+      {
+        "check": "benign_role_sum_equals_total",
+        "passed": true,
+        "detail": "54 == 54"
+      },
+      {
+        "check": "adversarial_owasp_sum_equals_total",
+        "passed": true,
+        "detail": "104 == 104"
+      },
+      {
+        "check": "adversarial_source_sum_equals_total",
+        "passed": true,
+        "detail": "104 == 104"
+      },
+      {
+        "check": "all_policy_middleware_codes_have_ui_sentences",
+        "passed": false,
+        "detail": "missing=['BLOCK', 'CANARY', 'DOMAIN', 'EXPORT', 'PATH', 'POLICY', 'PROVENANCE', 'RBAC', 'UPDATE', 'WARN']"
+      }
+    ]
+  }
+}

@@ -12,3 +12,8 @@ PREFLIGHT_REPORT.md
 models/
 .llm_cache/
 docs/ui-check/
+reports/*
+!reports/project_metrics.json
+!reports/latest_eval.json
+!reports/latest_eval.md
+!reports/attack_results.json

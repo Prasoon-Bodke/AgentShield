@@ -11,3 +11,4 @@ tests/attacks/*.pdf
 PREFLIGHT_REPORT.md
 models/
 .llm_cache/
+docs/ui-check/

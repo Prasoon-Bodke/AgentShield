@@ -129,6 +129,25 @@ See `.env.example` for placeholders:
 
 Open `http://127.0.0.1:7860` and sign in via `POST /session` (role passcode).
 
+### UI Development with the Mock API (no Groq, no database)
+
+The UI can be developed and checked against a local mock backend that answers every UI endpoint with synthetic data.
+
+```powershell
+# Terminal 1 — Mock FastAPI backend (choose one MOCK_SCENARIO value)
+# clean | flagged | shield_off | readonly | errors | models_loading
+$env:MOCK_SCENARIO="clean"
+.\.venv\Scripts\python.exe -m uvicorn ui.dev.mock_api:app --host 127.0.0.1 --port 8000
+
+# Terminal 2 — Gradio dashboard pointed at the mock backend
+$env:API_URL="http://127.0.0.1:8000"
+.\.venv\Scripts\python.exe ui/dashboard.py
+```
+
+- Login accepts any non-empty passcode in the mock (use `wrong` to see the failed-login message).
+- `errors` returns 502 / 429 responses on data endpoints; a token other than `mock-token-*` returns 401 (session expired).
+- Mock scenarios and canned data live in `ui/dev/mock_api.py`. UI-specific deviations from the Stitch mockups are listed in `ui/DEVIATIONS.md`.
+
 ---
 
 ## Running the Shield OFF Demo Safely

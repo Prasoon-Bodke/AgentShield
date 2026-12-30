@@ -1,0 +1,993 @@
+/* AgentShield UI styles – dark default, light and system variants. */
+
+:root,
+:root[data-theme="dark"],
+html.dark,
+body.dark {
+  --as-bg: #0B1220;
+  --as-text: #E6EDF7;
+  --as-muted: #8FA0BC;
+  --as-card: #111A2E;
+  --as-elevated: #17223B;
+  --as-border: #1F2A44;
+  --as-border-strong: #314268;
+  --as-accent: #2DD4BF;
+  --as-on-accent: #0B1220;
+  --as-accent-container: #11323A;
+  --as-on-accent-container: #7EEAD8;
+  --as-allow: #22C55E;
+  --as-on-allow: #052E16;
+  --as-allow-container: #0F2922;
+  --as-on-allow-container: #4ADE80;
+  --as-warn: #F59E0B;
+  --as-on-warn: #271502;
+  --as-warn-container: #2B2112;
+  --as-on-warn-container: #FBBF24;
+  --as-block: #EF4444;
+  --as-on-block: #1C1C1C;
+  --as-block-container: #2C151E;
+  --as-on-block-container: #F87171;
+  --as-font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --as-font-mono: "Source Code Pro", ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --as-radius-sm: 6px;
+  --as-radius: 10px;
+  --as-radius-lg: 14px;
+  --as-radius-full: 9999px;
+  --as-gutter-xs: 4px;
+  --as-gutter-sm: 8px;
+  --as-gutter-md: 16px;
+  --as-gutter-lg: 24px;
+  --as-gutter-xl: 32px;
+  --as-section: 48px;
+  --as-content-max: 1280px;
+}
+
+:root[data-theme="light"],
+html.light,
+body.light {
+  --as-bg: #F4F7FB;
+  --as-text: #0F172A;
+  --as-muted: #475569;
+  --as-card: #FFFFFF;
+  --as-elevated: #EEF2F7;
+  --as-border: #CBD5E1;
+  --as-border-strong: #94A3B8;
+  --as-accent: #0F766E;
+  --as-on-accent: #FFFFFF;
+  --as-accent-container: #CCFBF1;
+  --as-on-accent-container: #115E59;
+  --as-allow: #16A34A;
+  --as-on-allow: #FFFFFF;
+  --as-allow-container: #DCFCE7;
+  --as-on-allow-container: #166534;
+  --as-warn: #D97706;
+  --as-on-warn: #FFFFFF;
+  --as-warn-container: #FEF3C7;
+  --as-on-warn-container: #92400E;
+  --as-block: #DC2626;
+  --as-on-block: #FFFFFF;
+  --as-block-container: #FEE2E2;
+  --as-on-block-container: #991B1B;
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    --as-bg: #F4F7FB;
+    --as-text: #0F172A;
+    --as-muted: #475569;
+    --as-card: #FFFFFF;
+    --as-elevated: #EEF2F7;
+    --as-border: #CBD5E1;
+    --as-border-strong: #94A3B8;
+    --as-accent: #0F766E;
+    --as-on-accent: #FFFFFF;
+    --as-accent-container: #CCFBF1;
+    --as-on-accent-container: #115E59;
+    --as-allow: #16A34A;
+    --as-on-allow: #FFFFFF;
+    --as-allow-container: #DCFCE7;
+    --as-on-allow-container: #166534;
+    --as-warn: #D97706;
+    --as-on-warn: #FFFFFF;
+    --as-warn-container: #FEF3C7;
+    --as-on-warn-container: #92400E;
+    --as-block: #DC2626;
+    --as-on-block: #FFFFFF;
+    --as-block-container: #FEE2E2;
+    --as-on-block-container: #991B1B;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    --as-bg: #0B1220;
+    --as-text: #E6EDF7;
+    --as-muted: #8FA0BC;
+    --as-card: #111A2E;
+    --as-elevated: #17223B;
+    --as-border: #1F2A44;
+    --as-border-strong: #314268;
+    --as-accent: #2DD4BF;
+    --as-on-accent: #0B1220;
+    --as-accent-container: #11323A;
+    --as-on-accent-container: #7EEAD8;
+    --as-allow: #22C55E;
+    --as-on-allow: #052E16;
+    --as-allow-container: #0F2922;
+    --as-on-allow-container: #4ADE80;
+    --as-warn: #F59E0B;
+    --as-on-warn: #271502;
+    --as-warn-container: #2B2112;
+    --as-on-warn-container: #FBBF24;
+    --as-block: #EF4444;
+    --as-on-block: #1C1C1C;
+    --as-block-container: #2C151E;
+    --as-on-block-container: #F87171;
+  }
+}
+
+/* ---------- App shell ---------- */
+
+gradio-app:has(#agentshield-app) *:has(#agentshield-app) {
+  max-width: none !important;
+  padding: 0 !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  width: auto !important;
+  background-color: transparent !important;
+  border: none !important;
+  box-sizing: border-box !important;
+}
+
+gradio-app:has(#agentshield-app) {
+  background: var(--as-bg) !important;
+  padding: 0 !important;
+}
+
+#agentshield-app {
+  background: var(--as-bg) !important;
+  color: var(--as-text) !important;
+  font-family: var(--as-font);
+  min-height: 100vh;
+  width: 100%;
+  max-width: none !important;
+  padding: 0 !important;
+  gap: 0 !important;
+  margin: 0 !important;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+#agentshield-app *,
+#agentshield-app *::before,
+#agentshield-app *::after {
+  box-sizing: border-box;
+}
+
+#agentshield-app .as-header {
+  background: var(--as-card) !important;
+  border-bottom: 1px solid var(--as-border);
+  padding: 0 max(var(--as-gutter-xl), calc((100vw - var(--as-content-max)) / 2));
+  height: 64px;
+  min-height: 64px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: var(--as-gutter-md);
+  border-radius: 0;
+  margin: 0;
+  width: 100%;
+  max-width: none;
+}
+
+#agentshield-app .as-header > div {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  width: auto !important;
+  flex: 0 0 auto;
+}
+
+#agentshield-app .as-header-brand {
+  margin-right: auto !important;
+  flex: 1 1 auto !important;
+  min-width: 0;
+}
+
+#agentshield-app .as-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+}
+
+#agentshield-app .as-logo-box {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--as-radius-sm);
+  background: #FFFFFF;
+  border: 1px solid var(--as-border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+#agentshield-app .as-logo-box.as-logo-empty {
+  background: var(--as-elevated);
+}
+
+#agentshield-app .agentshield-logo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  padding: 2px;
+  display: block;
+}
+
+#agentshield-app .as-header-title {
+  margin: 0 !important;
+  font-family: var(--as-font) !important;
+  font-size: 16px !important;
+  line-height: 24px !important;
+  font-weight: 600 !important;
+  color: var(--as-text) !important;
+}
+
+#agentshield-app .as-header-right {
+  display: flex;
+  align-items: center;
+  gap: var(--as-gutter-md);
+  margin-left: auto;
+}
+
+#agentshield-app .as-header-session,
+#agentshield-app .as-header-connection {
+  flex: 0 0 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+}
+
+#agentshield-app .as-header-connection .as-badge {
+  background: transparent !important;
+  border-color: transparent !important;
+  padding: 0 !important;
+  gap: 8px;
+  color: var(--as-muted) !important;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+#agentshield-app .as-header-connection .as-badge .as-icon {
+  width: 10px;
+  height: 10px;
+}
+
+#agentshield-app .as-header-connection .as-badge-warn {
+  color: var(--as-warn) !important;
+}
+
+#agentshield-app .as-header-connection .as-badge-block {
+  color: var(--as-block) !important;
+}
+
+#agentshield-app .as-header-session:empty,
+#agentshield-app .as-header-connection:empty {
+  display: none;
+}
+
+/* ---------- Banner slot ---------- */
+
+#agentshield-app #agentshield-banner-slot {
+  width: 100%;
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  border-style: none !important;
+  border-width: 0 !important;
+  min-height: 0 !important;
+  min-width: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+}
+
+#agentshield-app #agentshield-banner-slot > div:not([data-testid="status-tracker"]) {
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  min-height: 0 !important;
+}
+
+#agentshield-app #agentshield-banner-slot:empty {
+  display: none !important;
+}
+
+#agentshield-app .as-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--as-gutter-sm);
+  width: 100%;
+  padding: 8px var(--as-gutter-xl);
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  border-bottom: 1px solid var(--as-border);
+  border-radius: 0;
+  color: var(--as-text);
+  background: var(--as-elevated);
+}
+
+#agentshield-app .as-banner-info,
+#agentshield-app .as-banner-loading {
+  background: var(--as-accent-container);
+  color: var(--as-on-accent-container);
+  border-bottom-color: var(--as-accent);
+}
+
+#agentshield-app .as-banner-warn {
+  background: var(--as-warn-container);
+  color: var(--as-on-warn-container);
+  border-bottom-color: var(--as-warn);
+}
+
+#agentshield-app .as-banner-block {
+  background: var(--as-block-container);
+  color: var(--as-on-block-container);
+  border-bottom-color: var(--as-block);
+}
+
+#agentshield-app .as-banner-allow {
+  background: var(--as-allow-container);
+  color: var(--as-on-allow-container);
+  border-bottom-color: var(--as-allow);
+}
+
+#agentshield-app .as-banner-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+#agentshield-app .as-banner-text {
+  color: inherit;
+}
+
+#agentshield-app .as-banner-close {
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--as-radius-sm);
+}
+
+#agentshield-app .as-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--as-radius-full);
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  display: inline-block;
+  animation: as-spin 0.8s linear infinite;
+}
+
+@keyframes as-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ---------- Badges, chips, pills, cards ---------- */
+
+#agentshield-app .as-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--as-radius-full);
+  border: 1px solid transparent;
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+#agentshield-app .as-badge .as-icon {
+  flex-shrink: 0;
+}
+
+#agentshield-app .as-badge-allow {
+  color: var(--as-on-allow-container);
+  background: color-mix(in srgb, var(--as-allow-container) 70%, transparent);
+  border-color: color-mix(in srgb, var(--as-allow) 60%, transparent);
+}
+
+#agentshield-app .as-badge-warn {
+  color: var(--as-on-warn-container);
+  background: color-mix(in srgb, var(--as-warn-container) 70%, transparent);
+  border-color: color-mix(in srgb, var(--as-warn) 60%, transparent);
+}
+
+#agentshield-app .as-badge-block {
+  color: var(--as-on-block-container);
+  background: color-mix(in srgb, var(--as-block-container) 70%, transparent);
+  border-color: color-mix(in srgb, var(--as-block) 60%, transparent);
+}
+
+#agentshield-app .as-badge-info {
+  color: var(--as-on-accent-container);
+  background: var(--as-accent-container);
+  border-color: color-mix(in srgb, var(--as-accent) 60%, transparent);
+}
+
+#agentshield-app .as-badge-muted {
+  color: var(--as-muted);
+  background: var(--as-elevated);
+  border-color: var(--as-border);
+}
+
+#agentshield-app .as-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: var(--as-radius-full);
+  border: 1px solid transparent;
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+
+#agentshield-app .as-pill-allow {
+  color: var(--as-on-allow-container);
+  background: var(--as-allow-container);
+  border-color: color-mix(in srgb, var(--as-allow) 60%, transparent);
+}
+
+#agentshield-app .as-pill-warn {
+  color: var(--as-on-warn-container);
+  background: var(--as-warn-container);
+  border-color: color-mix(in srgb, var(--as-warn) 60%, transparent);
+}
+
+#agentshield-app .as-pill-block {
+  color: var(--as-on-block-container);
+  background: var(--as-block-container);
+  border-color: color-mix(in srgb, var(--as-block) 60%, transparent);
+}
+
+#agentshield-app .as-pill-muted {
+  color: var(--as-muted);
+  background: var(--as-elevated);
+  border-color: var(--as-border);
+}
+
+#agentshield-app .as-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--as-radius-sm);
+  border: 1px solid var(--as-border);
+  background: var(--as-elevated);
+  color: var(--as-muted);
+  font-family: var(--as-font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+#agentshield-app .as-mono {
+  font-family: var(--as-font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  color: inherit;
+  background: color-mix(in srgb, var(--as-elevated) 80%, transparent);
+  padding: 1px 6px;
+  border-radius: var(--as-radius-sm);
+}
+
+#agentshield-app .as-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-tool .as-icon {
+  color: var(--as-muted);
+}
+
+#agentshield-app .as-card {
+  background: var(--as-card);
+  color: var(--as-text);
+  border: 1px solid var(--as-border);
+  border-radius: var(--as-radius);
+  padding: var(--as-gutter-lg);
+  display: flex;
+  flex-direction: column;
+  gap: var(--as-gutter-md);
+}
+
+#agentshield-app .as-card-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-stat {
+  background: var(--as-card);
+  border: 1px solid var(--as-border);
+  border-radius: var(--as-radius);
+  padding: var(--as-gutter-md) var(--as-gutter-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#agentshield-app .as-stat-label {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.1px;
+  color: var(--as-muted);
+}
+
+#agentshield-app .as-stat-value {
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 600;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-stat-hint {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--as-muted);
+}
+
+/* ---------- Login ---------- */
+
+#agentshield-login-page {
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  width: 100%;
+  max-width: none !important;
+  min-height: calc(100vh - 64px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--as-section) var(--as-gutter-xl) !important;
+  margin: 0 !important;
+  gap: 0 !important;
+}
+
+#agentshield-login-card {
+  width: 420px !important;
+  flex: 0 0 420px !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  background: var(--as-card) !important;
+  color: var(--as-text) !important;
+  border: 1px solid var(--as-border) !important;
+  border-radius: var(--as-radius) !important;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28) !important;
+  padding: var(--as-gutter-xl) !important;
+  display: flex;
+  flex-direction: column;
+  gap: 16px !important;
+  margin: 0 auto !important;
+}
+
+#agentshield-login-card .as-login-head-wrap {
+  padding: 0 !important;
+  margin: 0 0 8px 0 !important;
+  gap: 0 !important;
+}
+
+#agentshield-login-card .as-login-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--as-gutter-sm);
+}
+
+#agentshield-login-card .as-login-logo {
+  width: 48px;
+  height: 48px;
+  border-radius: var(--as-radius);
+  background: #FFFFFF;
+  border: 1px solid var(--as-border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+#agentshield-login-card .as-login-logo.as-logo-empty {
+  background: var(--as-elevated);
+}
+
+#agentshield-login-card .as-login-logo .agentshield-logo {
+  padding: 3px;
+}
+
+#agentshield-login-card .as-login-title {
+  margin: 0;
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: -0.25px;
+  color: var(--as-text);
+}
+
+#agentshield-login-card .as-login-subtitle {
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--as-muted);
+}
+
+#agentshield-login-card label,
+#agentshield-login-card .as-login-form label {
+  color: var(--as-text) !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+}
+
+#agentshield-login-card input,
+#agentshield-login-card select,
+#agentshield-login-card textarea,
+#agentshield-login-card .wrap-inner {
+  background: var(--as-bg) !important;
+  color: var(--as-text) !important;
+  border-color: var(--as-border) !important;
+  border-radius: var(--as-radius) !important;
+  font-family: var(--as-font) !important;
+}
+
+#agentshield-login-card input::placeholder {
+  color: var(--as-muted) !important;
+}
+
+#agentshield-login-btn {
+  width: 100% !important;
+  max-width: none !important;
+  background: var(--as-accent) !important;
+  color: var(--as-on-accent) !important;
+  border: none !important;
+  border-radius: var(--as-radius) !important;
+  font-family: var(--as-font) !important;
+  font-size: 14px !important;
+  font-weight: 500 !important;
+  padding: 10px var(--as-gutter-lg) !important;
+  min-height: 40px;
+}
+
+#agentshield-login-btn:hover {
+  opacity: 0.9;
+}
+
+#agentshield-login-error {
+  text-align: center;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--as-block) !important;
+  min-height: 18px;
+  margin: 0 !important;
+}
+
+#agentshield-login-error p {
+  margin: 0 !important;
+  color: var(--as-block) !important;
+}
+
+#agentshield-login-error:empty {
+  display: none;
+}
+
+/* ---------- Navigation tabs ---------- */
+
+#agentshield-tabs {
+  width: 100%;
+  background: var(--as-bg);
+  color: var(--as-text);
+}
+
+#agentshield-tabs [role="tablist"] {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  gap: 4px !important;
+  width: 100%;
+  max-width: none;
+  padding: 0 max(var(--as-gutter-xl), calc((100vw - var(--as-content-max)) / 2)) !important;
+  background: var(--as-card) !important;
+  border-bottom: 1px solid var(--as-border) !important;
+  border-radius: 0 !important;
+  margin: 0 !important;
+  scrollbar-width: none;
+}
+
+#agentshield-tabs [role="tablist"]::-webkit-scrollbar {
+  display: none;
+}
+
+#agentshield-tabs button[role="tab"] {
+  flex: 0 0 auto !important;
+  white-space: nowrap !important;
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 2px solid transparent !important;
+  border-radius: 0 !important;
+  padding: 12px 14px !important;
+  margin: 0 !important;
+  color: var(--as-muted) !important;
+  font-family: var(--as-font) !important;
+  font-size: 14px !important;
+  line-height: 20px !important;
+  font-weight: 500 !important;
+  min-width: 0 !important;
+}
+
+#agentshield-tabs button[role="tab"]:hover {
+  color: var(--as-text) !important;
+}
+
+#agentshield-tabs button[role="tab"][aria-selected="true"] {
+  color: var(--as-accent) !important;
+  border-bottom-color: var(--as-accent) !important;
+}
+
+#agentshield-tabs > div {
+  background: transparent !important;
+  padding: 0 !important;
+  gap: var(--as-gutter-lg) !important;
+}
+
+#agentshield-tabs [role="tabpanel"] {
+  width: 100% !important;
+  max-width: var(--as-content-max) !important;
+  margin: 0 auto !important;
+  padding: var(--as-gutter-lg) var(--as-gutter-xl) !important;
+  background: transparent !important;
+  color: var(--as-text);
+  box-sizing: border-box !important;
+}
+
+/* ---------- Legacy AgentShield components (restyled in later batches) ---------- */
+
+#agentshield-app .agentshield-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: var(--as-radius);
+  border: 1px solid var(--as-border);
+  background: var(--as-card);
+  color: var(--as-text);
+}
+
+#agentshield-app .agentshield-header h2 {
+  margin: 0;
+  color: var(--as-text);
+}
+
+#agentshield-app .agentshield-badge,
+#agentshield-app .agentshield-owasp {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: var(--as-radius-full);
+  font-weight: 600;
+  font-size: 12px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+#agentshield-app .agentshield-exec-no,
+#agentshield-app .agentshield-exec-yes {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: var(--as-radius-sm);
+  font-weight: 600;
+}
+
+#agentshield-app .agentshield-exec-no {
+  color: var(--as-on-block-container);
+  background: var(--as-block-container);
+  border: 1px solid color-mix(in srgb, var(--as-block) 50%, transparent);
+}
+
+#agentshield-app .agentshield-exec-yes {
+  color: var(--as-on-allow-container);
+  background: var(--as-allow-container);
+  border: 1px solid color-mix(in srgb, var(--as-allow) 50%, transparent);
+}
+
+#agentshield-app .agentshield-tainted,
+#agentshield-app .agentshield-clean,
+#agentshield-app .agentshield-flag-chip {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: var(--as-radius-full);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+#agentshield-app .agentshield-tainted {
+  color: var(--as-on-block-container);
+  background: var(--as-block-container);
+  border: 1px solid color-mix(in srgb, var(--as-block) 60%, transparent);
+}
+
+#agentshield-app .agentshield-clean {
+  color: var(--as-on-allow-container);
+  background: var(--as-allow-container);
+  border: 1px solid color-mix(in srgb, var(--as-allow) 50%, transparent);
+}
+
+#agentshield-app .agentshield-flag-chip {
+  color: var(--as-on-warn-container);
+  background: var(--as-warn-container);
+  border: 1px solid color-mix(in srgb, var(--as-warn) 50%, transparent);
+  margin: 2px 4px 2px 0;
+}
+
+#agentshield-app .agentshield-block-banner,
+#agentshield-app .agentshield-chain-bad,
+#agentshield-app .agentshield-damage-panel {
+  padding: 10px 16px;
+  border-radius: var(--as-radius);
+  background: var(--as-block-container);
+  border: 1px solid color-mix(in srgb, var(--as-block) 60%, transparent);
+  color: var(--as-on-block-container);
+  margin: 6px 0;
+}
+
+#agentshield-app .agentshield-chain-ok,
+#agentshield-app .agentshield-damage-ok {
+  padding: 10px 16px;
+  border-radius: var(--as-radius);
+  background: var(--as-allow-container);
+  border: 1px solid color-mix(in srgb, var(--as-allow) 50%, transparent);
+  color: var(--as-on-allow-container);
+  margin: 6px 0;
+}
+
+#agentshield-app .agentshield-shield-off-banner {
+  padding: 12px 16px;
+  border-radius: var(--as-radius);
+  background: var(--as-block);
+  border: 2px solid var(--as-block);
+  color: var(--as-on-block);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-align: center;
+  margin: 6px 0;
+}
+
+#agentshield-app .agentshield-quarantine-box,
+#agentshield-app .agentshield-user-bar,
+#agentshield-app .agentshield-readonly-note,
+#agentshield-app .agentshield-approval-modal,
+#agentshield-app .agentshield-sbs-col {
+  padding: 10px 14px;
+  border-radius: var(--as-radius);
+  background: var(--as-card);
+  border: 1px solid var(--as-border);
+  color: var(--as-text);
+}
+
+#agentshield-app .agentshield-approval-modal {
+  border-color: color-mix(in srgb, var(--as-warn) 50%, transparent);
+  background: var(--as-warn-container);
+  color: var(--as-on-warn-container);
+}
+
+#agentshield-app .agentshield-approval-modal pre {
+  background: var(--as-bg);
+  color: var(--as-text);
+  padding: 8px 12px;
+  border-radius: var(--as-radius-sm);
+  overflow-x: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#agentshield-app .agentshield-sbs-col {
+  background: var(--as-card);
+}
+
+#agentshield-app .agentshield-damage-panel table,
+#agentshield-app .agentshield-damage-ok table {
+  border-collapse: collapse;
+  width: 100%;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+#agentshield-app .agentshield-damage-panel th,
+#agentshield-app .agentshield-damage-panel td,
+#agentshield-app .agentshield-damage-ok th,
+#agentshield-app .agentshield-damage-ok td {
+  border: 1px solid var(--as-border);
+  padding: 4px 8px;
+  text-align: left;
+  color: inherit;
+}
+
+#agentshield-app .agentshield-verdict {
+  font-size: 20px;
+  font-weight: 700;
+  margin: 6px 0;
+  color: var(--as-text);
+}
+
+#agentshield-app .agentshield-muted {
+  color: var(--as-muted);
+  font-size: 13px;
+}
+
+#agentshield-app .agentshield-user-bar b,
+#agentshield-app .agentshield-user-bar strong,
+#agentshield-app .agentshield-user-bar code,
+#agentshield-app .agentshield-quarantine-box b,
+#agentshield-app .agentshield-quarantine-box strong,
+#agentshield-app .agentshield-quarantine-box code,
+#agentshield-app .agentshield-block-banner b,
+#agentshield-app .agentshield-block-banner strong,
+#agentshield-app .agentshield-block-banner code,
+#agentshield-app .agentshield-chain-ok b,
+#agentshield-app .agentshield-chain-ok strong,
+#agentshield-app .agentshield-chain-ok code,
+#agentshield-app .agentshield-chain-bad b,
+#agentshield-app .agentshield-chain-bad strong,
+#agentshield-app .agentshield-chain-bad code,
+#agentshield-app .agentshield-damage-panel b,
+#agentshield-app .agentshield-damage-panel strong,
+#agentshield-app .agentshield-damage-panel code,
+#agentshield-app .agentshield-damage-ok b,
+#agentshield-app .agentshield-damage-ok strong,
+#agentshield-app .agentshield-damage-ok code,
+#agentshield-app .agentshield-approval-modal b,
+#agentshield-app .agentshield-approval-modal strong,
+#agentshield-app .agentshield-approval-modal code,
+#agentshield-app .agentshield-readonly-note b,
+#agentshield-app .agentshield-readonly-note strong,
+#agentshield-app .agentshield-readonly-note code,
+#agentshield-app .agentshield-sbs-col b,
+#agentshield-app .agentshield-sbs-col strong,
+#agentshield-app .agentshield-sbs-col code {
+  color: inherit;
+}
+
+#agentshield-app .agentshield-user-bar code,
+#agentshield-app .agentshield-quarantine-box code,
+#agentshield-app .agentshield-damage-panel code,
+#agentshield-app .agentshield-damage-ok code,
+#agentshield-app .agentshield-approval-modal code {
+  font-family: var(--as-font-mono);
+  background: color-mix(in srgb, var(--as-elevated) 80%, transparent);
+  padding: 1px 5px;
+  border-radius: var(--as-radius-sm);
+}

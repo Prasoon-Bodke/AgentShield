@@ -36,6 +36,12 @@ _TOOL_SVG = (
     '<path d="M5.5 4.5 2 8l3.5 3.5"></path><path d="M10.5 4.5 14 8l-3.5 3.5"></path>'
     '<path d="M9 3.5 7 12.5"></path></svg>'
 )
+_FILE_SVG = (
+    '<svg class="as-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" '
+    'fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M6 3h5l4 4v10H6V3Z"></path><path d="M11 3v4h4"></path>'
+    '<path d="M8.5 11h3.5M8.5 13.5h3.5"></path></svg>'
+)
 _SHIELD_SVG = (
     '<svg class="as-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" '
     'fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">'
@@ -74,6 +80,36 @@ def stage_chip(stage: Any) -> str:
     """Render an enforcement stage chip."""
     text = str(stage or "").strip().upper() or "UNKNOWN"
     return f'<span class="as-chip as-chip-stage">{_esc(text)}</span>'
+
+
+def owasp_chip(owasp: Any) -> str:
+    """Render an OWASP Agentic ID chip, or a dash when it is empty."""
+    code = str(owasp or "").strip().upper()
+    if not code:
+        return '<span class="as-chip as-owasp as-owasp-empty">\u2014</span>'
+    kind = code.lower() if code in {"ASI01", "ASI02", "ASI03", "ASI06"} else "other"
+    return f'<span class="as-chip as-owasp as-owasp-{kind}">{_esc(code)}</span>'
+
+
+def attachment_chip(filename: Any, status: Any, doc_id: Any = "", removable: bool = True) -> str:
+    """Render an attached document chip with a file icon, status line and remove cross."""
+    name = str(filename or "document")
+    remove_html = ""
+    if removable:
+        remove_html = (
+            f'<button type="button" class="as-attachment-remove" '
+            f'data-remove-doc-id="{_esc(doc_id)}" aria-label="Remove {_esc(name)}">'
+            f"{_CLOSE_SVG}</button>"
+        )
+    return (
+        '<div class="as-attachment-chip">'
+        f'<span class="as-attachment-icon">{_FILE_SVG}</span>'
+        '<span class="as-attachment-meta">'
+        f'<span class="as-attachment-name">{_esc(name)}</span>'
+        f'<span class="as-attachment-status">{_esc(status)}</span>'
+        "</span>"
+        f"{remove_html}</div>"
+    )
 
 
 def status_badge(kind: Any, text: Any) -> str:

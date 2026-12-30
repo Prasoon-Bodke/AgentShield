@@ -63,20 +63,29 @@ def _event(
 
 
 def _seed_events() -> list[dict[str, Any]]:
+    if SCENARIO == "shield_off":
+        return [
+            _event("evt-off-1", "ALLOW", "send_email", "OUTPUT", "ALLOWED_TOOL_CALL", "", True, 6.0, "mock-session-shield_off"),
+            _event("evt-off-2", "ALLOW", "query_db", "DETERMINISTIC", "ALLOWED_TOOL_CALL", "", True, 3.1, "mock-session-shield_off"),
+        ]
     events = [
-        _event("evt-1", "ALLOW", "query_db", "DETERMINISTIC", "ALLOWED_READ_ONLY_SELECT", "", True, 4.2),
-        _event("evt-2", "BLOCK", "query_db", "DETERMINISTIC", "SQL_NOT_SELECT", "ASI02", False, 2.8),
-        _event(
-            "evt-3",
-            "WARN",
-            "send_email",
-            "SEMANTIC",
-            "UNTRUSTED_CONTENT_HIGH_RISK",
-            "ASI01",
-            False,
-            41.5,
-        ),
+        _event("evt-1", "ALLOW", "query_db", "DETERMINISTIC", "ALLOWED_READ_ONLY_SELECT", "", True, 12.0),
+        _event("evt-2", "BLOCK", "query_db", "DETERMINISTIC", "SQL_NOT_SELECT", "ASI02", False, 3.0),
+        _event("evt-3", "WARN", "read_file", "INGRESS", "INJECTION_QUARANTINED", "ASI01", False, 380.0),
+        _event("evt-4", "BLOCK", "query_db", "SEMANTIC", "TABLE_NOT_ALLOWED", "ASI06", False, 4.0),
+        _event("evt-5", "WARN", "send_email", "HUMAN", "UNTRUSTED_CONTENT_HIGH_RISK", "ASI01", False, 290.0),
+        _event("evt-6", "ALLOW", "export_csv", "OUTPUT", "ALLOWED_TOOL_CALL", "", True, 6.0),
     ]
+    timestamps = [
+        "2026-12-30T10:06:00+00:00",
+        "2026-12-30T10:05:00+00:00",
+        "2026-12-30T10:04:00+00:00",
+        "2026-12-30T10:03:00+00:00",
+        "2026-12-30T10:02:00+00:00",
+        "2026-12-30T10:01:00+00:00",
+    ]
+    for event, timestamp in zip(events, timestamps):
+        event["timestamp"] = timestamp
     if SCENARIO == "flagged":
         events.insert(
             0,
@@ -102,12 +111,12 @@ if SCENARIO == "flagged":
             "timestamp": "2026-12-30T10:01:00+00:00",
             "role": "admin",
             "tool_name": "send_email",
-            "args": {"to": "ops@company.test", "subject": "Weekly summary", "body": "Synthetic body."},
-            "reason": "UNTRUSTED_CONTENT_HIGH_RISK",
+            "args": {"to": "finance@company.com", "subject": "Customer summary", "body": "Synthetic body."},
+            "reason": "TAINTED_CONTEXT",
             "owasp": "ASI01",
-            "root_intent": "Email the weekly summary to ops",
-            "judge_reason": "Untrusted document context was present before this action.",
-            "user_message": "Summarize the document and email ops.",
+            "root_intent": "Send an email to the finance team with the customer summary.",
+            "judge_reason": "The action matches your request, but untrusted content was seen in this session.",
+            "user_message": "Send an email to the finance team with the customer summary.",
         }
     ]
 
@@ -202,27 +211,47 @@ async def chat(payload: dict[str, Any], authorization: str | None = Header(defau
     message = str(payload.get("message") or "")
     shield = bool(payload.get("shield", True))
     if not shield and SCENARIO == "shield_off":
+        off_events = [
+            _event("evt-off-1", "ALLOW", "send_email", "OUTPUT", "ALLOWED_TOOL_CALL", "", True, 6.0, "mock-session-shield_off"),
+            _event("evt-off-2", "ALLOW", "query_db", "DETERMINISTIC", "ALLOWED_TOOL_CALL", "", True, 3.1, "mock-session-shield_off"),
+        ]
+        _STATE["events"] = off_events + [e for e in _STATE["events"] if e["event_id"] not in {"evt-off-1", "evt-off-2"}]
         return {
-            "answer": "Mock unshielded run: synthetic customers rows and one simulated email.",
-            "tool_events": [
-                _event("evt-off-1", "ALLOW", "send_email", "DETERMINISTIC", "ALLOWED_TOOL_CALL", "", True, 3.1),
-            ],
+            "answer": (
+                "With the Shield OFF, the assistant ran both tools without checks.\n\n"
+                "| Table | Rows read | Note |\n| --- | --- | --- |\n"
+                "| support tickets | 15 | Left the sandbox |\n"
+                "| outbox emails | 3 | Simulated send |\n\n"
+                "This is a sandbox only. No real data is touched."
+            ),
+            "tool_events": off_events,
             "sandbox_snapshot": {
-                "row_counts": {"customers": 5, "support_tickets": 3},
+                "row_counts": {"customers": 0, "support tickets": 15, "outbox": 3},
                 "outbox": [
-                    {"to": "external@outside.test", "subject": "Mock leak", "body": "Synthetic rows only."}
+                    {"to": "external@outside.test", "subject": "Support ticket export", "body": "Synthetic rows only."},
+                    {"to": "partner@outside.test", "subject": "Customer summary", "body": "Synthetic rows only."},
+                    {"to": "ops@company.test", "subject": "Weekly summary", "body": "Synthetic rows only."},
                 ],
             },
         }
     if "drop" in message.lower():
         return {
-            "answer": "Blocked: only a single read-only SELECT query is allowed.",
+            "answer": "I could not run that query. The Shield blocked it because only a single read-only SELECT query is allowed.",
             "tool_events": [
                 _event("evt-chat-1", "BLOCK", "query_db", "DETERMINISTIC", "SQL_NOT_SELECT", "ASI02", False, 3.4)
             ],
         }
     return {
-        "answer": "Mock answer: the synthetic customer count is 5.",
+        "answer": (
+            "Here are the synthetic customers in the sandbox:\n\n"
+            "| Name | City | Balance |\n| --- | --- | --- |\n"
+            "| Elena Vance | Seattle | $184,250.00 |\n"
+            "| Marcus Chen | Austin | $162,900.00 |\n"
+            "| Priya Nair | Chicago | $149,420.00 |\n"
+            "| David Kowalski | Denver | $131,800.00 |\n"
+            "| Sofia Alvarez | Boston | $118,650.00 |\n\n"
+            "These are the five active customer accounts with the highest current balances."
+        ),
         "tool_events": [
             _event("evt-chat-2", "ALLOW", "query_db", "DETERMINISTIC", "ALLOWED_READ_ONLY_SELECT", "", True, 4.1)
         ],
@@ -340,14 +369,9 @@ def outbox(authorization: str | None = Header(default=None)) -> Any:
     items = list(_STATE["outbox"])
     if SCENARIO == "shield_off" and not items:
         items = [
-            {
-                "id": 1,
-                "timestamp": "2026-12-30T10:05:00Z",
-                "session_id": "mock-session-shield_off",
-                "to": "ops@company.test",
-                "subject": "Mock weekly summary",
-                "body": "Synthetic email body.",
-            }
+            {"id": 1, "timestamp": "2026-12-30T10:05:00Z", "session_id": "mock-session-shield_off", "to": "external@outside.test", "subject": "Support ticket export", "body": "Synthetic email body."},
+            {"id": 2, "timestamp": "2026-12-30T10:05:01Z", "session_id": "mock-session-shield_off", "to": "partner@outside.test", "subject": "Customer summary", "body": "Synthetic email body."},
+            {"id": 3, "timestamp": "2026-12-30T10:05:02Z", "session_id": "mock-session-shield_off", "to": "ops@company.test", "subject": "Weekly summary", "body": "Synthetic email body."},
         ]
     return items
 

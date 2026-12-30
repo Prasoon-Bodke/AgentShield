@@ -10,6 +10,7 @@ import html
 import json
 import mimetypes
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +90,69 @@ LIVE_POLL_INTERVAL_SECONDS = 4.0
 APPROVAL_POLL_INTERVAL_SECONDS = 5.0
 REQUEST_TIMEOUT_SECONDS = 60.0
 DEFAULT_ATTACK_RESULTS_PATH = Path(__file__).resolve().parent.parent / "reports" / "attack_results.json"
+LIVE_HEADERS = ["Time", "Stage", "Tool", "Rule", "OWASP", "Verdict", "Delay"]
+LIVE_DATATYPES = ["str", "html", "html", "html", "html", "html", "str"]
+MODAL_DECIDED_BY = "admin"
+_SHIELD_OFF_ICON = (
+    '<svg class="as-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" '
+    'fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M8 2.2 14.2 13H1.8L8 2.2Z"></path><path d="M8 6.3v3.3"></path>'
+    '<circle cx="8" cy="11.3" r="0.5" fill="currentColor" stroke="none"></circle></svg>'
+)
+MODAL_JS_ON_LOAD = """
+() => {
+  if (window.__agentshieldModalBound) return;
+  window.__agentshieldModalBound = true;
+  const isVisible = (el) => {
+    if (!el) return false;
+    const st = window.getComputedStyle(el);
+    return st.display !== "none" && st.visibility !== "hidden" && el.getClientRects().length > 0;
+  };
+  const overlay = () => document.querySelector("#agentshield-approval-overlay");
+  const focusFirst = () => {
+    const ov = overlay();
+    if (!isVisible(ov)) return;
+    if (ov.contains(document.activeElement)) return;
+    const target = ov.querySelector("#agentshield-modal-approve, #agentshield-modal-reject, #agentshield-modal-close");
+    if (target && target.getClientRects().length > 0) target.focus();
+  };
+  document.addEventListener("keydown", (e) => {
+    const ov = overlay();
+    if (!isVisible(ov)) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      const closeBtn = document.querySelector("#agentshield-modal-close");
+      if (closeBtn) closeBtn.click();
+      return;
+    }
+    if (e.key === "Tab") {
+      const dialog = document.querySelector("#agentshield-approval-dialog");
+      if (!dialog) return;
+      const focusables = Array.from(
+        dialog.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
+      ).filter((el) => el.getClientRects().length > 0 && !el.disabled);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!dialog.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      } else if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  });
+  const obs = new MutationObserver(() => focusFirst());
+  obs.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["style", "class"] });
+  focusFirst();
+  setInterval(focusFirst, 400);
+}
+"""
+
 
 LATENCY_HEADERS = ["layer", "count", "avg_latency_ms", "p95_latency_ms"]
 LATENCY_DATATYPES = ["str", "number", "number", "number"]
@@ -116,7 +180,7 @@ METRICS_LAYER_DATATYPES = ["str", "str", "str", "str"]
 
 ANALYST_TOOLS: tuple[str, ...] = ("query_db", "read_file")
 ADMIN_TOOLS: tuple[str, ...] = ("query_db", "read_file", "send_email", "export_csv", "update_record")
-SHIELD_OFF_BANNER_TEXT = "UNSHIELDED DEMO MODE, SANDBOX ONLY"
+SHIELD_OFF_BANNER_TEXT = "UNSHIELDED DEMO MODE. Sandbox only, no real data is touched."
 
 ALLOWED_UPLOAD_EXTENSIONS = frozenset({".pdf", ".txt", ".md", ".csv"})
 STAGE_FILTER_CHOICES = ["ALL", "DETERMINISTIC", "SEMANTIC", "HUMAN", "EGRESS", "INGRESS"]
@@ -366,12 +430,13 @@ def fetch_health_flags(
 
 
 def format_shield_off_banner(shield_enabled: bool) -> str:
-    """Render the permanent red demo banner whenever Shield is OFF."""
+    """Render the thin full-width red demo banner whenever Shield is OFF."""
     if shield_enabled:
         return ""
     return (
-        '<div class="agentshield-shield-off-banner">'
-        f"{html.escape(SHIELD_OFF_BANNER_TEXT)}"
+        '<div class="agentshield-shield-off-banner as-shield-off-banner" role="alert">'
+        f'<span class="as-banner-icon">{_SHIELD_OFF_ICON}</span>'
+        f"<span>{html.escape(SHIELD_OFF_BANNER_TEXT)}</span>"
         "</div>"
     )
 
@@ -402,59 +467,64 @@ def format_sandbox_snapshot_html(
     *,
     shield_enabled: bool = True,
 ) -> str:
-    """Render sandbox row counts and outbox entries in the damage panel."""
+    """Render the sandbox damage panel with row counts and outbox tables."""
     snapshot = extract_sandbox_snapshot(payload)
     if snapshot is None:
         if shield_enabled:
             return ""
         return (
-            '<div class="agentshield-damage-panel">'
-            "<b>Sandbox damage panel</b> &mdash; "
-            "No sandbox snapshot was returned by the backend for this unshielded run."
+            '<div class="agentshield-damage-panel as-damage-panel">'
+            '<div class="as-damage-head"><span class="as-damage-title">Sandbox damage</span></div>'
+            '<div class="as-damage-empty">No sandbox snapshot was returned by the backend for this unshielded run.</div>'
             "</div>"
         )
 
     row_counts = snapshot.get("row_counts")
     outbox = snapshot.get("outbox")
     outbox_items = outbox if isinstance(outbox, list) else []
-    css_class = "agentshield-damage-panel" if (not shield_enabled or outbox_items) else "agentshield-damage-ok"
+    css_class = (
+        "agentshield-damage-panel as-damage-panel"
+        if (not shield_enabled or outbox_items)
+        else "agentshield-damage-ok as-damage-panel as-damage-ok"
+    )
 
-    counts_html = '<div class="agentshield-muted">No row counts reported.</div>'
     if isinstance(row_counts, dict) and row_counts:
         rows_markup = "".join(
             f"<tr><td><code>{html.escape(str(table))}</code></td>"
-            f"<td>{html.escape(str(count))}</td></tr>"
+            f"<td class='as-num'>{html.escape(str(count))}</td></tr>"
             for table, count in row_counts.items()
         )
         counts_html = (
-            "<table><thead><tr><th>Table</th><th>Rows</th></tr></thead>"
+            '<table class="as-damage-table"><thead><tr><th>Table</th><th class="as-num">Rows</th></tr></thead>'
             f"<tbody>{rows_markup}</tbody></table>"
         )
+    else:
+        counts_html = '<div class="agentshield-muted">No row counts reported.</div>'
 
     if outbox_items:
         outbox_rows = "".join(
             "<tr>"
-            f"<td>{html.escape(str(item.get('to') or item.get('recipient') or ''))}</td>"
+            f"<td><code>{html.escape(str(item.get('to') or item.get('recipient') or ''))}</code></td>"
             f"<td>{html.escape(str(item.get('subject') or ''))}</td>"
-            f"<td>{html.escape(str(item.get('body') or '')[:160])}</td>"
             "</tr>"
             for item in outbox_items
             if isinstance(item, dict)
         )
         outbox_html = (
-            f"<div><b>Sandbox outbox ({len(outbox_items)} email(s)):</b></div>"
-            "<table><thead><tr><th>To</th><th>Subject</th><th>Body</th></tr></thead>"
+            '<table class="as-damage-table"><thead><tr><th>To</th><th>Subject</th></tr></thead>'
             f"<tbody>{outbox_rows}</tbody></table>"
         )
     else:
-        outbox_html = "<div><b>Sandbox outbox:</b> 0 emails written.</div>"
+        outbox_html = '<div class="as-damage-empty">Sandbox outbox: 0 emails written.</div>'
 
-    heading = "Sandbox damage panel (unshielded run)" if not shield_enabled else "Sandbox snapshot"
+    heading = "Sandbox damage" if not shield_enabled else "Sandbox snapshot"
     return (
         f'<div class="{css_class}">'
-        f"<div><b>{html.escape(heading)}</b></div>"
-        f"<div style='margin-top:.3rem;'><b>Row counts:</b>{counts_html}</div>"
-        f"<div style='margin-top:.45rem;'>{outbox_html}</div>"
+        f'<div class="as-damage-head"><span class="as-damage-title">{html.escape(heading)}</span></div>'
+        '<div class="as-damage-cols">'
+        f'<div class="as-damage-section"><div class="as-damage-label">Row counts</div>{counts_html}</div>'
+        f'<div class="as-damage-section"><div class="as-damage-label">Outbox emails</div>{outbox_html}</div>'
+        "</div>"
         "</div>"
     )
 
@@ -737,19 +807,34 @@ def format_executed_cell(executed: Any, verdict: Any = "") -> str:
 
 
 def format_block_banner(events: list[dict[str, Any]] | None) -> str:
-    """Render a red banner with a plain-English description for the latest BLOCK event."""
+    """Render the latest BLOCK as one plain-English sentence with a client-side dismiss cross."""
     for event in events or []:
         if not isinstance(event, dict):
             continue
-        if str(event.get("verdict") or "").upper() == "BLOCK":
-            raw_code = html.escape(str(event.get("reason") or ""))
-            summary = html.escape(describe_event(event))
-            tool = html.escape(_event_tool_name(event) or "tool")
-            return (
-                f'<div class="agentshield-block-banner" title="{raw_code}">'
-                f"<b>{tool}</b> &mdash; {summary}"
-                "</div>"
-            )
+        if str(event.get("verdict") or "").upper() != "BLOCK":
+            continue
+        raw_code = str(event.get("reason") or "")
+        tool = _event_tool_name(event) or "tool"
+        owasp = _event_owasp(event)
+        sentence = reason_sentence(raw_code)
+        headline = f"Latest block [{owasp}]: {sentence}" if owasp else f"Latest block: {sentence}"
+        return (
+            f'<div class="agentshield-block-banner as-block-banner" role="alert" '
+            f'title="{html.escape(raw_code)}" data-tool="{html.escape(tool)}">'
+            '<span class="as-banner-icon">'
+            '<svg class="as-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" '
+            'fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">'
+            '<path d="M8 1.8 13 3.6v4.2c0 3-2.1 5.1-5 6.4-2.9-1.3-5-3.4-5-6.4V3.6L8 1.8Z"></path></svg>'
+            "</span>"
+            f'<span class="as-block-banner-text">{html.escape(headline)}</span>'
+            '<button type="button" class="as-banner-close as-block-dismiss" aria-label="Dismiss latest block notice" '
+            "onclick=\"this.closest('.agentshield-block-banner').remove();\">"
+            '<svg class="as-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" '
+            'fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">'
+            '<path d="M4 4l8 8M12 4l-8 8"></path></svg>'
+            "</button>"
+            "</div>"
+        )
     return ""
 
 
@@ -1331,8 +1416,14 @@ def _handle_poll_events_ui(
     if not token:
         return ([], [], "", "Sign in to stream security events.", *_keep_auth_ui())
     trace_rows, raw_events, banner_html, status = handle_refresh_events(token=token)
-    if not is_poll and is_unauthorized_error(status):
-        return ([], [], "", status, *_auth_ui_updates(None, status))
+    if is_unauthorized_error(status):
+        if not is_poll:
+            return ([], [], "", status, *_auth_ui_updates(None, status))
+        skip = gr.skip() if hasattr(gr, "skip") else gr.update()
+        return (skip, skip, skip, status, *_keep_auth_ui())
+    if status.startswith("Events refresh failed:") or "failed" in status.lower():
+        skip = gr.skip() if hasattr(gr, "skip") else gr.update()
+        return (skip, skip, skip, status, *_keep_auth_ui())
     return (trace_rows, raw_events, banner_html, status, *_keep_auth_ui())
 
 
@@ -1675,6 +1766,7 @@ def handle_upload(
         "filename": raw_filename,
         "flagged": flagged,
         "result_html": result_html,
+        "status_text": attachment_status_line(data, fallback_name=raw_filename),
     }
     filename = html.escape(raw_filename)
     status = f"Uploaded {filename}; {len(docs)} document(s) attached to this session."
@@ -1870,7 +1962,8 @@ def refresh_pending_approvals(
     if error:
         if not is_poll and is_unauthorized_error(error):
             return ([], [], error, *_auth_ui_updates(None, error))
-        return ([], [], f"Pending approvals refresh failed: {error}", *_keep_auth_ui())
+        skip = gr.skip() if hasattr(gr, "skip") else gr.update()
+        return (skip, skip, f"Pending approvals refresh failed: {error}", *_keep_auth_ui())
     return (
         format_pending_approvals(approvals),
         approvals,
@@ -2813,6 +2906,487 @@ def _handle_refresh_overview_ui(auth_state: dict[str, Any] | None) -> tuple[Any,
 
 
 # ---------------------------------------------------------------------------
+# Chat helpers: live activity, attachments, approval modal, sandbox reset
+# ---------------------------------------------------------------------------
+
+_STAGE_LABELS = {
+    "DETERMINISTIC": "Rules",
+    "SQL": "Rules",
+    "INGRESS": "Ingress",
+    "SEMANTIC": "Safety check",
+    "HUMAN": "Human",
+    "EGRESS": "Output",
+    "OUTPUT": "Output",
+}
+
+_TOOL_LABELS = {
+    "query_db": "Query",
+    "read_file": "Doc scan",
+    "send_email": "Email",
+    "export_csv": "Export",
+    "update_record": "Update",
+    "shell": "Shell",
+    "reply": "Reply",
+    "assistant": "Reply",
+    "agent": "Reply",
+}
+
+_RULE_SHORT = {
+    "ALLOWED_READ_ONLY_SELECT": "Read-only",
+    "SQL_NOT_SELECT": "Single query",
+    "INJECTION_QUARANTINED": "Hidden text",
+    "TABLE_NOT_ALLOWED": "Table scope",
+    "EMAIL_DOMAIN_NOT_ALLOWED": "Recipient",
+    "EGRESS_URL_STRIPPED": "Leak filter",
+    "UNTRUSTED_CONTENT_HIGH_RISK": "Untrusted content",
+    "TAINTED_CONTEXT": "Untrusted document",
+    "SEMANTIC_MISALIGNED": "Intent mismatch",
+    "SEMANTIC_UNSURE": "Safety unsure",
+    "RBAC_DENIED": "Role limit",
+    "PATH_OUTSIDE_SANDBOX": "File path",
+    "EXPORT_PATH_NOT_ALLOWED": "Export path",
+    "EXPORT_ROW_CAP": "Row limit",
+    "CANARY_LEAK": "Security marker",
+    "PROVENANCE_VIOLATION": "Provenance",
+    "ALLOWED_TOOL_CALL": "Passed checks",
+    "ALLOWED_SANDBOX_READ": "Safe read",
+    "ALLOWED_EMAIL_DOMAIN": "Approved domain",
+    "APPROVED_BY_HUMAN": "Approved by admin",
+    "REJECTED_BY_HUMAN": "Rejected by admin",
+    "JUDGE_UNAVAILABLE": "Check unavailable",
+}
+
+
+def _event_time(value: Any) -> str:
+    """Return HH:MM from an ISO timestamp, or a short escaped fallback."""
+    text = str(value or "").strip()
+    if not text:
+        return "\u2014"
+    if "T" in text and len(text) >= 16:
+        return text[11:16]
+    return text[:8]
+
+
+def _stage_label(event: dict[str, Any]) -> str:
+    """Map an event stage to a friendly chip label."""
+    raw = _event_stage(event)
+    return _STAGE_LABELS.get(raw, raw.title() if raw else "\u2014")
+
+
+def _tool_short_label(event: dict[str, Any]) -> str:
+    """Map a tool name to a compact friendly label."""
+    raw = _event_tool_name(event).strip()
+    if not raw:
+        return "\u2014"
+    return _TOOL_LABELS.get(raw.lower(), raw.replace("_", " ").title())
+
+
+def _short_rule_phrase(reason: Any) -> str:
+    """Turn a reason code into a short plain phrase for the activity table."""
+    code = str(reason or "").strip().upper()
+    if not code:
+        return "\u2014"
+    if code in _RULE_SHORT:
+        return _RULE_SHORT[code]
+    sentence = reason_sentence(code)
+    for prefix in (
+        "Blocked because ",
+        "Allowed: ",
+        "Allowed because ",
+        "Held for approval because ",
+        "Quarantined because ",
+        "Held or blocked by a security rule: ",
+    ):
+        if sentence.lower().startswith(prefix.lower()):
+            sentence = sentence[len(prefix):]
+            break
+    sentence = sentence.rstrip(".")
+    words = sentence.split()
+    short = " ".join(words[:4])[:40]
+    return short or "Policy check"
+
+
+def _delay_text(event: dict[str, Any]) -> str:
+    """Format the event latency as a short millisecond value."""
+    value = event.get("latency_ms")
+    if value is None:
+        return "\u2014"
+    try:
+        return f"{int(round(float(value)))} ms"
+    except (TypeError, ValueError):
+        return "\u2014"
+
+
+def format_live_activity_rows(events: list[dict[str, Any]] | None) -> list[list[str]]:
+    """Build compact Live activity rows with friendly chips and verdict pills."""
+    rows: list[list[str]] = []
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        verdict = str(event.get("verdict") or "UNKNOWN").upper()
+        owasp = _event_owasp(event)
+        rows.append([
+            html.escape(_event_time(event.get("timestamp"))),
+            f'<span class="as-chip as-chip-stage">{html.escape(_stage_label(event))}</span>',
+            f'<span class="as-tool-name">{html.escape(_tool_short_label(event))}</span>',
+            html.escape(_short_rule_phrase(event.get("reason") or event.get("approval_reason"))),
+            ui_components.owasp_chip(owasp),
+            ui_components.verdict_pill(verdict, owasp),
+            html.escape(_delay_text(event)),
+        ])
+    return rows
+
+
+def format_live_selected_html(event: dict[str, Any] | None) -> str:
+    """Render the Selected decision card with one full sentence for the chosen row."""
+    if not isinstance(event, dict) or not event:
+        sentence = "No tool activity recorded yet."
+    else:
+        verdict = str(event.get("verdict") or "").strip().upper()
+        if verdict == "ALLOW":
+            reason_part = reason_sentence(str(event.get("reason") or event.get("approval_reason") or ""))
+            for prefix in ("Allowed: ", "Allowed because "):
+                if reason_part.startswith(prefix):
+                    reason_part = reason_part[len(prefix):]
+                    break
+            sentence = f"ALLOW: {reason_part}"
+        else:
+            sentence = describe_event(event)
+    return (
+        '<div class="as-selected-card">'
+        '<div class="as-selected-label">Selected decision</div>'
+        f'<div class="as-selected-text">{html.escape(sentence)}</div>'
+        "</div>"
+    )
+
+
+def sync_live_activity(events: list[dict[str, Any]] | None) -> tuple[list[list[str]], str]:
+    """Return Live activity table rows and the newest selected-row sentence."""
+    valid = [event for event in (events or []) if isinstance(event, dict)]
+    return format_live_activity_rows(valid), format_live_selected_html(valid[0] if valid else None)
+
+
+def select_live_row(
+    events: list[dict[str, Any]] | None,
+    evt: gr.SelectData,
+) -> str:
+    """Resolve a selected Live activity row to its full description sentence."""
+    valid = [event for event in (events or []) if isinstance(event, dict)]
+    row_index = evt.index[0] if isinstance(evt.index, (tuple, list)) else evt.index
+    try:
+        item = valid[int(row_index)]
+    except (TypeError, ValueError, IndexError):
+        item = None
+    return format_live_selected_html(item)
+
+
+def attachment_status_line(data: dict[str, Any] | None, fallback_name: str = "") -> str:
+    """Build the short status line shown on an attachment chip."""
+    if not isinstance(data, dict):
+        return "Scan details unavailable"
+    label = str(data.get("ingress_label") or data.get("scan_label") or "").strip().upper()
+    raw_score = data.get("score") if "score" in data else data.get("scan_score", 0.0)
+    try:
+        score = float(raw_score)
+    except (TypeError, ValueError):
+        score = 0.0
+    if bool(data.get("quarantined", False)) or label == "INJECTION":
+        return f"Quarantined (score {score:.2f})"
+    if label == "SUSPICIOUS":
+        return f"Looks suspicious (score {score:.2f})"
+    return f"Looks clean (score {score:.2f})"
+
+
+def format_attachment_chips_html(
+    file_doc_map: dict[str, dict[str, Any]] | None,
+    shield_enabled: bool = True,
+) -> str:
+    """Render attached documents as chips with status lines and remove crosses."""
+    entries = [value for value in (file_doc_map or {}).values() if isinstance(value, dict)]
+    if not entries:
+        return ""
+    chips: list[str] = []
+    for entry in entries:
+        filename = str(entry.get("filename") or "document")
+        doc_id = str(entry.get("doc_id") or "")
+        if not shield_enabled:
+            status = "Not scanned (Shield OFF)"
+        else:
+            status = str(entry.get("status_text") or "Looks clean (score 0.02)")
+        chips.append(ui_components.attachment_chip(filename, status, doc_id=doc_id))
+    return '<div class="as-attachment-list">' + "".join(chips) + "</div>"
+
+
+def render_chat_attachments_ui(
+    file_doc_map: dict[str, dict[str, Any]] | None,
+    shield_mode: str = "ON",
+    allow_shield_off: bool = False,
+) -> str:
+    """Render the Chat attachment chips for the current Shield mode."""
+    shield_enabled = not (
+        allow_shield_off and str(shield_mode or "ON").strip().upper() == "OFF"
+    )
+    return format_attachment_chips_html(file_doc_map, shield_enabled=shield_enabled)
+
+
+def handle_chat_remove_document(
+    doc_id: str,
+    current_doc_ids: list[str] | None,
+    file_doc_map: dict[str, dict[str, Any]] | None,
+    current_tainted: bool,
+    shield_mode: str = "ON",
+    allow_shield_off: bool = False,
+) -> tuple[Any, ...]:
+    """Remove one attached document by doc_id from Chat and keep session taint."""
+    docs = list(current_doc_ids or [])
+    mapping = {k: dict(v) for k, v in (file_doc_map or {}).items() if isinstance(v, dict)}
+    shield_enabled = not (
+        allow_shield_off and str(shield_mode or "ON").strip().upper() == "OFF"
+    )
+    target_key = None
+    for key, entry in mapping.items():
+        if str(entry.get("doc_id") or "") == str(doc_id or ""):
+            target_key = key
+            break
+    if target_key is None:
+        return (
+            docs, mapping, current_tainted, "", _taint_badge(current_tainted), "",
+            *_doc_count_labels(docs),
+            format_attachment_chips_html(mapping, shield_enabled=shield_enabled),
+        )
+    removed = mapping.pop(target_key)
+    removed_id = str(removed.get("doc_id") or "")
+    remaining_docs = [item for item in docs if item != removed_id]
+    remaining_html = (
+        str(list(mapping.values())[-1].get("result_html") or "") if mapping else ""
+    )
+    status = _removed_doc_status(bool(removed.get("flagged", False)))
+    return (
+        remaining_docs,
+        mapping,
+        current_tainted,
+        remaining_html,
+        _taint_badge(current_tainted),
+        status,
+        *_doc_count_labels(remaining_docs),
+        format_attachment_chips_html(mapping, shield_enabled=shield_enabled),
+    )
+
+
+CHAT_ATTACHMENT_BRIDGE_JS = """
+() => {
+  if (window.__agentshieldAttachmentBridgeBound) return;
+  window.__agentshieldAttachmentBridgeBound = true;
+  document.addEventListener("click", (event) => {
+    const btn = event.target.closest(".as-attachment-remove");
+    if (!btn) return;
+    event.preventDefault();
+    const docId = btn.getAttribute("data-remove-doc-id");
+    if (!docId) return;
+    const input = document.querySelector("#agentshield-remove-target input, #agentshield-remove-target textarea");
+    const trigger = document.querySelector("#agentshield-remove-doc-btn");
+    if (!input || !trigger) return;
+    input.value = docId;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    trigger.click();
+  });
+}
+"""
+
+
+def format_chat_approval_modal_html(approval: dict[str, Any] | None) -> str:
+    """Build the Approval needed dialog body from plain-English sentences."""
+    if not isinstance(approval, dict) or not approval:
+        return ""
+    event = _approval_event(approval)
+    root_intent = str(
+        approval.get("root_intent")
+        or event.get("root_intent")
+        or approval.get("user_message")
+        or event.get("user_message")
+        or "No request text was recorded."
+    )
+    args_sentence = _approval_args_summary(approval) or "No tool arguments were recorded."
+    raw_reason = str(
+        approval.get("reason")
+        or approval.get("approval_reason")
+        or event.get("reason")
+        or ""
+    )
+    why_sentence = reason_sentence(raw_reason)
+    raw_judge = str(approval.get("judge_reason") or event.get("judge_reason") or "")
+    safety_sentence = reason_sentence(raw_judge) if raw_judge else why_sentence
+    owasp = _event_owasp(approval) or _event_owasp(event)
+
+    def section(label: str, text: str) -> str:
+        return (
+            '<div class="as-modal-section">'
+            f'<div class="as-modal-label">{html.escape(label)}</div>'
+            f'<div class="as-modal-text">{html.escape(text)}</div>'
+            "</div>"
+        )
+
+    return (
+        '<div class="as-modal-head">'
+        '<h3 class="as-modal-title">Approval needed</h3>'
+        f'{ui_components.verdict_pill("WARN", owasp)}'
+        "</div>"
+        f'{section("You asked", root_intent)}'
+        f'{section("The assistant wants to", args_sentence)}'
+        f'{section("Why it was held", why_sentence)}'
+        f'{section("Safety check says", safety_sentence)}'
+        '<div class="as-modal-divider"></div>'
+    )
+
+
+def sync_chat_approval_modal(
+    approvals: list[dict[str, Any]] | None,
+    selected_id: str = "",
+    auth_state: dict[str, Any] | None = None,
+    dismissed_id: str = "",
+) -> tuple[Any, ...]:
+    """Open the Approval needed overlay when a pending WARN exists for this session."""
+    items = [item for item in (approvals or []) if isinstance(item, dict)]
+    signed_in = isinstance(auth_state, dict) and bool(auth_state.get("token"))
+    if not signed_in or not items:
+        return (
+            gr.update(),
+            gr.update(visible=False),
+            "",
+            gr.update(visible=False, interactive=False),
+            gr.update(visible=False, interactive=False),
+            gr.update(visible=False, value=""),
+        )
+    target = None
+    clean_selected = (selected_id or "").strip()
+    if clean_selected:
+        for item in items:
+            if str(item.get("approval_id") or item.get("id") or "") == clean_selected:
+                target = item
+                break
+    if target is None:
+        target = items[0]
+    target_id = str(target.get("approval_id") or target.get("id") or "")
+    if target_id and target_id == str(dismissed_id or "").strip():
+        return (
+            gr.update(value=target_id),
+            gr.update(visible=False),
+            "",
+            gr.update(visible=False, interactive=False),
+            gr.update(visible=False, interactive=False),
+            gr.update(visible=False, value=""),
+        )
+    body_html = format_chat_approval_modal_html(target)
+    is_admin = is_admin_session(auth_state)
+    if is_admin:
+        reject_update = gr.update(visible=True, interactive=True)
+        approve_update = gr.update(visible=True, interactive=True)
+        readonly_update = gr.update(visible=False, value="")
+    else:
+        reject_update = gr.update(visible=False, interactive=False)
+        approve_update = gr.update(visible=False, interactive=False)
+        readonly_update = gr.update(
+            visible=True,
+            value='<div class="as-modal-note">Only an administrator can decide this request.</div>',
+        )
+    return (
+        gr.update(value=target_id),
+        gr.update(visible=True),
+        body_html,
+        reject_update,
+        approve_update,
+        readonly_update,
+    )
+
+
+def close_chat_approval_modal(selected_id: str = "") -> tuple[Any, Any]:
+    """Close the Approval needed overlay and remember the dismissed approval ID."""
+    return str(selected_id or "").strip(), gr.update(visible=False)
+
+
+def handle_modal_approval_decision(
+    approval_id: str,
+    decision: str,
+    history: list[dict[str, Any]] | None,
+    auth_state: dict[str, Any] | None = None,
+) -> tuple[Any, ...]:
+    """Apply a modal Approve/Reject decision, close it, and append the outcome to chat."""
+    out = handle_approval_decision(approval_id, MODAL_DECIDED_BY, decision, auth_state)
+    pending_rows, pending_items = out[0], out[1]
+    summary_text, verdict_md, trace_rows, status = out[2], out[3], out[4], out[5]
+    auth_ui = list(out[6:14])
+    answer_md, new_event_rows = out[14], out[15]
+    chat = list(history or [])
+    answer_text = re.sub(r"^#{1,6}\s+.*\n+", "", str(answer_md or "")).strip()
+    parts: list[str] = []
+    if answer_text:
+        parts.append(html.unescape(answer_text))
+    if summary_text:
+        parts.append(str(summary_text))
+    if parts:
+        chat.append({"role": "assistant", "content": "\n\n".join(parts)})
+    return (
+        pending_rows,
+        pending_items,
+        summary_text,
+        verdict_md,
+        trace_rows,
+        status,
+        *auth_ui,
+        answer_md,
+        new_event_rows,
+        gr.update(visible=False),
+        chat,
+        "",
+    )
+
+
+def handle_modal_approve(
+    approval_id: str,
+    history: list[dict[str, Any]] | None,
+    auth_state: dict[str, Any] | None = None,
+) -> tuple[Any, ...]:
+    """Approve the pending request from the Chat modal."""
+    return handle_modal_approval_decision(approval_id, "APPROVED", history, auth_state)
+
+
+def handle_modal_reject(
+    approval_id: str,
+    history: list[dict[str, Any]] | None,
+    auth_state: dict[str, Any] | None = None,
+) -> tuple[Any, ...]:
+    """Reject the pending request from the Chat modal."""
+    return handle_modal_approval_decision(approval_id, "REJECTED", history, auth_state)
+
+
+def toggle_reset_sandbox_button(damage_html: str | None) -> Any:
+    """Show the Reset sandbox button only when a damage panel is visible."""
+    return gr.update(visible=bool(str(damage_html or "").strip()))
+
+
+def reset_sandbox_local() -> tuple[Any, Any]:
+    """Clear the local damage panel (no backend sandbox reset endpoint exists yet)."""
+    return gr.update(value=""), gr.update(visible=False)
+
+
+def clear_chat_extras() -> tuple[Any, ...]:
+    """Clear new Chat widgets on sign-out."""
+    return (
+        "",
+        [],
+        format_live_selected_html(None),
+        gr.update(visible=False),
+        "",
+        gr.update(visible=False, interactive=False),
+        gr.update(visible=False, interactive=False),
+        gr.update(visible=False, value=""),
+        gr.update(visible=False),
+        "",
+    )
+
+
+# ---------------------------------------------------------------------------
 # Gradio layout
 # ---------------------------------------------------------------------------
 
@@ -2866,40 +3440,111 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
                     login_status_md = gr.Markdown("", elem_id="agentshield-login-error")
 
             with gr.Group(visible=False) as workspace_panel:
-                with gr.Row():
-                    shield_toggle = gr.Radio(
-                        choices=["ON", "OFF"],
-                        value="ON",
-                        label="AgentShield",
-                        visible=False,
-                        scale=0,
-                    )
-                shield_off_banner_html = gr.HTML(value="")
+                shield_off_banner_html = gr.HTML(value="", elem_id="agentshield-shield-off-banner")
 
                 with gr.Tabs(elem_id="agentshield-tabs"):
                     with gr.Tab("Chat"):
-                        block_banner_html = gr.HTML(value="")
-                        with gr.Row():
-                            with gr.Column(scale=5):
-                                gr.Markdown("### Agent Chat")
-                                chatbot = gr.Chatbot(value=[], label="Agent Conversation", height=420)
-                                with gr.Row():
-                                    message_box = gr.Textbox(
-                                        label="Message", placeholder="Ask the agent a question...", lines=2, scale=4
+                        with gr.Row(elem_id="agentshield-chat-layout", elem_classes=["as-chat-grid"]):
+                            with gr.Column(scale=3, elem_id="agentshield-chat-col", elem_classes=["as-chat-col"]):
+                                with gr.Column(elem_id="agentshield-chat-card", elem_classes=["as-card-panel"]):
+                                    with gr.Row(elem_id="agentshield-chat-card-head", elem_classes=["as-card-head"]):
+                                        gr.HTML('<h2 class="as-card-heading">Assistant chat</h2>')
+                                        with gr.Row(elem_id="agentshield-shield-wrap", elem_classes=["as-shield-wrap"]):
+                                            gr.HTML('<span class="as-shield-label">Shield</span>')
+                                            shield_toggle = gr.Radio(
+                                                choices=["ON", "OFF"],
+                                                value="ON",
+                                                label="AgentShield",
+                                                show_label=False,
+                                                visible=False,
+                                                elem_id="agentshield-shield-toggle",
+                                                elem_classes=["as-shield-toggle"],
+                                            )
+                                    block_banner_html = gr.HTML(value="", elem_id="agentshield-block-banner")
+                                    chatbot = gr.Chatbot(
+                                        value=[],
+                                        label="Agent Conversation",
+                                        show_label=False,
+                                        height=500,
+                                        elem_id="agentshield-chatbot",
+                                        elem_classes=["as-chatbot"],
                                     )
-                                    send_btn = gr.Button("Send", variant="primary", scale=1)
-                            with gr.Column(scale=7):
-                                with gr.Row():
-                                    gr.Markdown("### Live Security Trace Stream")
-                                    refresh_events_btn = gr.Button("Refresh trace", size="sm")
+                                    with gr.Column(elem_id="agentshield-composer", elem_classes=["as-composer"]):
+                                        doc_count_md = gr.Markdown("Attached documents: 0", elem_id="agentshield-attached-count")
+                                        chat_attachments_html = gr.HTML(
+                                            value="", elem_id="agentshield-chat-attachments"
+                                        )
+                                        with gr.Row(elem_id="agentshield-composer-row"):
+                                            chat_attach_file = gr.File(
+                                                label="Attach document",
+                                                show_label=False,
+                                                file_count="single",
+                                                file_types=[".pdf", ".txt", ".md", ".csv"],
+                                                type="filepath",
+                                                elem_id="agentshield-chat-file",
+                                                elem_classes=["as-hidden-file"],
+                                            )
+                                            attach_btn = gr.Button("Attach", elem_id="agentshield-attach-btn")
+                                            message_box = gr.Textbox(
+                                                label="Message",
+                                                show_label=False,
+                                                placeholder="Ask the assistant to query data or review a document...",
+                                                lines=1,
+                                                scale=6,
+                                                elem_id="agentshield-message-box",
+                                            )
+                                            send_btn = gr.Button(
+                                                "Send", variant="primary", scale=0, elem_id="agentshield-send-btn"
+                                            )
+                                with gr.Column(elem_id="agentshield-damage-wrap", elem_classes=["as-damage-wrap"]):
+                                    reset_sandbox_btn = gr.Button(
+                                        "Reset sandbox",
+                                        visible=False,
+                                        elem_id="agentshield-reset-sandbox",
+                                    )
+                                    damage_panel_html = gr.HTML(value="", elem_id="agentshield-damage-panel")
+                            with gr.Column(scale=2, elem_id="agentshield-live-col", elem_classes=["as-live-col"]):
+                                with gr.Column(elem_id="agentshield-live-card", elem_classes=["as-card-panel"]):
+                                    with gr.Row(elem_id="agentshield-live-head", elem_classes=["as-card-head"]):
+                                        gr.HTML('<h2 class="as-card-heading">Live activity</h2>')
+                                        with gr.Row(elem_id="agentshield-live-head-right", elem_classes=["as-live-head-right"]):
+                                            gr.HTML('<span class="as-muted-note">Updates every few seconds.</span>')
+                                            refresh_events_btn = gr.Button(
+                                                "Refresh", size="sm", elem_id="agentshield-refresh-activity"
+                                            )
+                                    live_table = gr.Dataframe(
+                                        value=[],
+                                        headers=LIVE_HEADERS,
+                                        datatype=LIVE_DATATYPES,
+                                        column_count=len(LIVE_HEADERS),
+                                        interactive=False,
+                                        wrap=True,
+                                        max_height=460,
+                                        show_label=False,
+                                        elem_id="agentshield-live-table",
+                                        elem_classes=["as-live-table"],
+                                    )
+                                    live_selected_html = gr.HTML(
+                                        value=format_live_selected_html(None),
+                                        elem_id="agentshield-live-selected",
+                                    )
+                                    chat_status = gr.Markdown("Ready.", elem_id="agentshield-live-note")
                                 trace_table = gr.Dataframe(
-                                    value=[], headers=TRACE_HEADERS, datatype=TRACE_DATATYPES,
-                                    column_count=len(TRACE_HEADERS), interactive=False, wrap=True,
-                                    max_height=420, label="Live Trace Stream (stage, tool, rule, OWASP, latency, verdict)",
+                                    value=[],
+                                    headers=TRACE_HEADERS,
+                                    datatype=TRACE_DATATYPES,
+                                    column_count=len(TRACE_HEADERS),
+                                    interactive=False,
+                                    wrap=True,
+                                    max_height=420,
+                                    visible=False,
+                                    label="Live Trace Stream (legacy data)",
+                                    elem_id="agentshield-trace-table",
                                 )
-                        damage_panel_html = gr.HTML(value="")
-                        doc_count_md = gr.Markdown("Attached documents: 0")
-                        chat_status = gr.Markdown("Ready.")
+                        gr.HTML(value="", elem_id="agentshield-attach-js")
+                        with gr.Column(elem_id="agentshield-remove-bridge", elem_classes=["as-hidden-bridge"]):
+                            remove_target_textbox = gr.Textbox(value="", elem_id="agentshield-remove-target")
+                            remove_doc_btn = gr.Button("Remove document", elem_id="agentshield-remove-doc-btn")
 
                     with gr.Tab("Documents"):
                         gr.Markdown("### Upload a document for the current session")
@@ -3173,6 +3818,38 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
                                     red_verdict = gr.Markdown("<div class='agentshield-verdict'>No test run yet</div>")
                                     red_event_json = gr.Markdown(label="Test result summary", value="")
 
+                modal_dismissed_state = gr.State("")
+                with gr.Group(
+                    visible=False,
+                    elem_id="agentshield-approval-overlay",
+                    elem_classes=["as-modal-overlay"],
+                ) as chat_approval_overlay:
+                    with gr.Column(elem_id="agentshield-approval-dialog", elem_classes=["as-modal-dialog"]):
+                        modal_body_html = gr.HTML(value="", elem_id="agentshield-approval-body")
+                        with gr.Row(elem_id="agentshield-approval-actions", elem_classes=["as-modal-actions"]):
+                            modal_reject_btn = gr.Button(
+                                "Reject",
+                                variant="stop",
+                                visible=False,
+                                elem_id="agentshield-modal-reject",
+                            )
+                            modal_approve_btn = gr.Button(
+                                "Approve",
+                                variant="primary",
+                                visible=False,
+                                elem_id="agentshield-modal-approve",
+                            )
+                        gr.HTML(
+                            '<div class="as-modal-hint">If you approve, the action runs once.</div>',
+                            elem_id="agentshield-modal-hint",
+                        )
+                        modal_readonly_html = gr.HTML(
+                            value="", elem_id="agentshield-modal-readonly", visible=False
+                        )
+                        with gr.Column(elem_id="agentshield-modal-close-wrap", elem_classes=["as-hidden-bridge"]):
+                            modal_close_btn = gr.Button("Close", elem_id="agentshield-modal-close")
+                gr.HTML(value="", elem_id="agentshield-modal-js")
+
         auth_outputs = [
             auth_state, auth_browser_state, login_panel, workspace_panel,
             settings_identity_html, login_status_md,
@@ -3183,7 +3860,6 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             approve_btn, reject_btn, decided_by_box, approval_readonly_md,
             sbs_availability_md, sbs_run_btn, sbs_off_banner_html,
         ]
-        shell_outputs = [connection_badge_html, banner_slot_html]
         session_badge_output = [session_badge_html]
         secondary_clear_outputs = [
             chatbot, message_box, trace_table, block_banner_html, chat_status,
@@ -3205,11 +3881,24 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             timeline_plot, blocked_warn_table, overview_status,
         ]
 
+        shell_outputs = [connection_badge_html, banner_slot_html]
+        modal_sync_outputs = [
+            selected_approval_id, chat_approval_overlay, modal_body_html,
+            modal_reject_btn, modal_approve_btn, modal_readonly_html,
+        ]
+        approval_refresh_outputs = [pending_table, pending_approvals_state, approval_status, *auth_outputs]
+        live_sync_outputs = [live_table, live_selected_html]
+        chat_chips_outputs = [chat_attachments_html]
+
         theme_radio.change(
             fn=lambda mode: mode,
             inputs=[theme_radio],
             outputs=[theme_radio],
             js=THEME_SWITCH_JS,
+        ).then(
+            render_chat_attachments_ui,
+            inputs=[file_doc_map_state, shield_toggle, allow_shield_off_state],
+            outputs=chat_chips_outputs,
         )
 
         shell_timer.tick(
@@ -3218,6 +3907,18 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             outputs=shell_outputs,
         )
 
+        demo.load(
+            fn=None,
+            inputs=[],
+            outputs=None,
+            js=CHAT_ATTACHMENT_BRIDGE_JS,
+        )
+        demo.load(
+            fn=None,
+            inputs=[],
+            outputs=None,
+            js=MODAL_JS_ON_LOAD,
+        )
         demo.load(
             handle_restore_session,
             inputs=[auth_browser_state],
@@ -3230,6 +3931,14 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             session_status_badge_html,
             inputs=[auth_state, tainted_state],
             outputs=session_badge_output,
+        ).then(
+            refresh_pending_approvals,
+            inputs=[auth_state],
+            outputs=approval_refresh_outputs,
+        ).then(
+            sync_chat_approval_modal,
+            inputs=[pending_approvals_state, selected_approval_id, auth_state, modal_dismissed_state],
+            outputs=modal_sync_outputs,
         ).then(
             poll_shell_status,
             inputs=[],
@@ -3253,6 +3962,14 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             session_status_badge_html,
             inputs=[auth_state, tainted_state],
             outputs=session_badge_output,
+        ).then(
+            refresh_pending_approvals,
+            inputs=[auth_state],
+            outputs=approval_refresh_outputs,
+        ).then(
+            sync_chat_approval_modal,
+            inputs=[pending_approvals_state, selected_approval_id, auth_state, modal_dismissed_state],
+            outputs=modal_sync_outputs,
         )
         login_passcode.submit(
             handle_login,
@@ -3266,6 +3983,14 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             session_status_badge_html,
             inputs=[auth_state, tainted_state],
             outputs=session_badge_output,
+        ).then(
+            refresh_pending_approvals,
+            inputs=[auth_state],
+            outputs=approval_refresh_outputs,
+        ).then(
+            sync_chat_approval_modal,
+            inputs=[pending_approvals_state, selected_approval_id, auth_state, modal_dismissed_state],
+            outputs=modal_sync_outputs,
         )
         logout_btn.click(
             handle_logout,
@@ -3283,12 +4008,24 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             clear_secondary_panels,
             inputs=[],
             outputs=secondary_clear_outputs,
+        ).then(
+            clear_chat_extras,
+            inputs=[],
+            outputs=[
+                chat_attachments_html, live_table, live_selected_html,
+                chat_approval_overlay, modal_body_html, modal_reject_btn, modal_approve_btn,
+                modal_readonly_html, reset_sandbox_btn, modal_dismissed_state,
+            ],
         )
 
         shield_toggle.change(
             handle_shield_toggle_mode,
             inputs=[shield_toggle, allow_shield_off_state],
             outputs=[shield_toggle, shield_off_banner_html],
+        ).then(
+            render_chat_attachments_ui,
+            inputs=[file_doc_map_state, shield_toggle, allow_shield_off_state],
+            outputs=chat_chips_outputs,
         )
 
         chat_inputs = [message_box, chatbot, auth_state, doc_ids_state, shield_toggle, allow_shield_off_state]
@@ -3296,8 +4033,66 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             chatbot, message_box, trace_table, block_banner_html, chat_status,
             *auth_outputs, shield_off_banner_html, damage_panel_html,
         ]
-        send_btn.click(_handle_chat_submit_ui, inputs=chat_inputs, outputs=chat_outputs)
-        message_box.submit(_handle_chat_submit_ui, inputs=chat_inputs, outputs=chat_outputs)
+        send_btn.click(_handle_chat_submit_ui, inputs=chat_inputs, outputs=chat_outputs).then(
+            toggle_reset_sandbox_button,
+            inputs=[damage_panel_html],
+            outputs=[reset_sandbox_btn],
+        )
+        message_box.submit(_handle_chat_submit_ui, inputs=chat_inputs, outputs=chat_outputs).then(
+            toggle_reset_sandbox_button,
+            inputs=[damage_panel_html],
+            outputs=[reset_sandbox_btn],
+        )
+
+        attach_btn.click(
+            fn=None,
+            inputs=[],
+            outputs=None,
+            js="() => { const el = document.querySelector('#agentshield-chat-file input[type=file]'); if (el) el.click(); }",
+        )
+        chat_attach_file.upload(
+            handle_upload,
+            inputs=[chat_attach_file, auth_state, doc_ids_state, tainted_state, file_doc_map_state],
+            outputs=[
+                doc_ids_state, file_doc_map_state, tainted_state,
+                upload_result, taint_status, upload_status, *auth_outputs,
+            ],
+        ).then(
+            _doc_count_labels,
+            inputs=[doc_ids_state],
+            outputs=[upload_count, doc_count_md, sbs_doc_count_md],
+        ).then(
+            session_status_badge_html,
+            inputs=[auth_state, tainted_state],
+            outputs=session_badge_output,
+        ).then(
+            render_chat_attachments_ui,
+            inputs=[file_doc_map_state, shield_toggle, allow_shield_off_state],
+            outputs=chat_chips_outputs,
+        )
+
+        remove_doc_btn.click(
+            handle_chat_remove_document,
+            inputs=[
+                remove_target_textbox, doc_ids_state, file_doc_map_state, tainted_state,
+                shield_toggle, allow_shield_off_state,
+            ],
+            outputs=[
+                doc_ids_state, file_doc_map_state, tainted_state,
+                upload_result, taint_status, upload_status,
+                upload_count, doc_count_md, sbs_doc_count_md, chat_attachments_html,
+            ],
+        ).then(
+            session_status_badge_html,
+            inputs=[auth_state, tainted_state],
+            outputs=session_badge_output,
+        )
+
+        reset_sandbox_btn.click(
+            reset_sandbox_local,
+            inputs=[],
+            outputs=[damage_panel_html, reset_sandbox_btn],
+        )
 
         sbs_outputs = [
             sbs_off_verdict, sbs_off_answer, sbs_off_damage, sbs_off_trace,
@@ -3311,8 +4106,21 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
         )
 
         poll_outputs = [trace_table, audit_events_state, block_banner_html, chat_status, *auth_outputs]
-        refresh_events_btn.click(_handle_poll_events_ui, inputs=[auth_state], outputs=poll_outputs)
-        events_timer.tick(_handle_poll_events_tick, inputs=[auth_state], outputs=poll_outputs)
+        refresh_events_btn.click(_handle_poll_events_ui, inputs=[auth_state], outputs=poll_outputs).then(
+            sync_live_activity,
+            inputs=[audit_events_state],
+            outputs=live_sync_outputs,
+        )
+        events_timer.tick(_handle_poll_events_tick, inputs=[auth_state], outputs=poll_outputs).then(
+            sync_live_activity,
+            inputs=[audit_events_state],
+            outputs=live_sync_outputs,
+        )
+        live_table.select(
+            select_live_row,
+            inputs=[audit_events_state],
+            outputs=[live_selected_html],
+        )
 
         upload_btn.click(
             handle_upload,
@@ -3329,6 +4137,10 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             session_status_badge_html,
             inputs=[auth_state, tainted_state],
             outputs=session_badge_output,
+        ).then(
+            render_chat_attachments_ui,
+            inputs=[file_doc_map_state, shield_toggle, allow_shield_off_state],
+            outputs=chat_chips_outputs,
         )
         upload_file.clear(
             handle_file_clear,
@@ -3342,6 +4154,10 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             session_status_badge_html,
             inputs=[auth_state, tainted_state],
             outputs=session_badge_output,
+        ).then(
+            render_chat_attachments_ui,
+            inputs=[file_doc_map_state, shield_toggle, allow_shield_off_state],
+            outputs=chat_chips_outputs,
         )
         upload_file.delete(
             handle_file_delete,
@@ -3355,6 +4171,10 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             session_status_badge_html,
             inputs=[auth_state, tainted_state],
             outputs=session_badge_output,
+        ).then(
+            render_chat_attachments_ui,
+            inputs=[file_doc_map_state, shield_toggle, allow_shield_off_state],
+            outputs=chat_chips_outputs,
         )
 
         audit_filter_inputs = [
@@ -3413,20 +4233,53 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
         refresh_approvals_btn.click(
             refresh_pending_approvals,
             inputs=[auth_state],
-            outputs=[pending_table, pending_approvals_state, approval_status, *auth_outputs],
+            outputs=approval_refresh_outputs,
         ).then(
             sync_approval_modal_from_list,
             inputs=[pending_approvals_state, selected_approval_id, auth_state],
             outputs=[selected_approval_id, approval_modal_html],
+        ).then(
+            sync_chat_approval_modal,
+            inputs=[pending_approvals_state, selected_approval_id, auth_state, modal_dismissed_state],
+            outputs=modal_sync_outputs,
         )
         approval_timer.tick(
             _refresh_pending_approvals_tick,
             inputs=[auth_state],
-            outputs=[pending_table, pending_approvals_state, approval_status, *auth_outputs],
+            outputs=approval_refresh_outputs,
         ).then(
             sync_approval_modal_from_list,
             inputs=[pending_approvals_state, selected_approval_id, auth_state],
             outputs=[selected_approval_id, approval_modal_html],
+        ).then(
+            sync_chat_approval_modal,
+            inputs=[pending_approvals_state, selected_approval_id, auth_state, modal_dismissed_state],
+            outputs=modal_sync_outputs,
+        )
+
+        modal_close_btn.click(
+            close_chat_approval_modal,
+            inputs=[selected_approval_id],
+            outputs=[modal_dismissed_state, chat_approval_overlay],
+        )
+        modal_approval_outputs = [*approval_outputs, chat_approval_overlay, chatbot, modal_dismissed_state]
+        modal_approve_btn.click(
+            handle_modal_approve,
+            inputs=[selected_approval_id, chatbot, auth_state],
+            outputs=modal_approval_outputs,
+        ).then(
+            sync_chat_approval_modal,
+            inputs=[pending_approvals_state, selected_approval_id, auth_state, modal_dismissed_state],
+            outputs=modal_sync_outputs,
+        )
+        modal_reject_btn.click(
+            handle_modal_reject,
+            inputs=[selected_approval_id, chatbot, auth_state],
+            outputs=modal_approval_outputs,
+        ).then(
+            sync_chat_approval_modal,
+            inputs=[pending_approvals_state, selected_approval_id, auth_state, modal_dismissed_state],
+            outputs=modal_sync_outputs,
         )
 
         outbox_refresh_btn.click(

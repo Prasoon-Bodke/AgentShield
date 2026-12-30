@@ -991,3 +991,1117 @@ gradio-app:has(#agentshield-app) {
   padding: 1px 5px;
   border-radius: var(--as-radius-sm);
 }
+
+/* ---------- Chat (Batch 2) ---------- */
+
+#agentshield-app .as-chat-grid {
+  gap: 24px;
+  align-items: stretch;
+  width: 100%;
+}
+
+#agentshield-app #agentshield-chat-card,
+#agentshield-app #agentshield-live-card {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+#agentshield-app .as-chat-grid:has(.as-damage-panel) {
+  align-items: flex-start;
+}
+
+#agentshield-app .as-chat-grid:has(.as-damage-panel) #agentshield-live-card {
+  flex: 0 0 auto;
+}
+
+#agentshield-app .as-chat-grid:has(.as-damage-panel) #agentshield-live-selected {
+  margin-top: 16px !important;
+}
+
+#agentshield-app #agentshield-live-selected {
+  margin-top: auto !important;
+}
+
+#agentshield-app .as-chat-col,
+#agentshield-app .as-live-col {
+  padding: 0 !important;
+  gap: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+#agentshield-app .as-card-panel {
+  background: var(--as-card) !important;
+  border: 1px solid var(--as-border) !important;
+  border-radius: 10px !important;
+  padding: 0 !important;
+  gap: 0 !important;
+  overflow: hidden;
+  color: var(--as-text);
+  width: 100%;
+}
+
+#agentshield-app .as-card-head {
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--as-border);
+  gap: 12px;
+  background: transparent !important;
+  margin: 0 !important;
+}
+
+#agentshield-app .as-card-head > div {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+#agentshield-app .as-card-heading {
+  margin: 0 !important;
+  font-family: var(--as-font);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-shield-wrap {
+  align-items: center;
+  gap: 8px;
+  width: auto !important;
+  flex: 0 0 auto;
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  flex-wrap: nowrap !important;
+}
+
+#agentshield-app #agentshield-shield-wrap > div {
+  width: auto !important;
+  flex: 0 0 auto !important;
+}
+
+#agentshield-app #agentshield-shield-toggle .wrap,
+#agentshield-app #agentshield-shield-toggle > div > div {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  width: auto !important;
+}
+
+#agentshield-app .as-shield-label {
+  color: var(--as-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+#agentshield-app #agentshield-shield-wrap:not(:has(#agentshield-shield-toggle)) {
+  display: none !important;
+}
+
+#agentshield-app #agentshield-shield-toggle {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  box-shadow: none !important;
+  min-width: 0 !important;
+  width: fit-content !important;
+  flex: 0 0 auto !important;
+  overflow: visible !important;
+}
+
+#agentshield-app #agentshield-shield-toggle fieldset,
+#agentshield-app #agentshield-shield-toggle > div {
+  border: none !important;
+  background: transparent !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  display: inline-flex !important;
+  gap: 0 !important;
+  flex-wrap: nowrap !important;
+}
+
+#agentshield-app #agentshield-shield-toggle label {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+  padding: 4px 10px !important;
+  margin: 0 !important;
+  border: 1px solid var(--as-border) !important;
+  background: var(--as-bg) !important;
+  color: var(--as-muted) !important;
+  font-family: var(--as-font);
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  line-height: 18px;
+  cursor: pointer;
+  border-radius: 0 !important;
+}
+
+#agentshield-app #agentshield-shield-toggle label:first-of-type {
+  border-radius: 6px 0 0 6px !important;
+}
+
+#agentshield-app #agentshield-shield-toggle label:last-of-type {
+  border-radius: 0 6px 6px 0 !important;
+  border-left: none !important;
+}
+
+#agentshield-app #agentshield-shield-toggle label:has(input:checked) {
+  background: var(--as-allow-container) !important;
+  color: var(--as-on-allow-container) !important;
+  border-color: color-mix(in srgb, var(--as-allow) 60%, transparent) !important;
+}
+
+#agentshield-app #agentshield-shield-toggle label:has(input[value="OFF"]:checked) {
+  background: var(--as-block-container) !important;
+  color: var(--as-on-block-container) !important;
+  border-color: color-mix(in srgb, var(--as-block) 60%, transparent) !important;
+}
+
+#agentshield-app #agentshield-shield-toggle input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+#agentshield-app #agentshield-shield-off-banner {
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  border: none !important;
+}
+
+#agentshield-app .as-shield-off-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 16px;
+  background: var(--as-block);
+  color: var(--as-on-block);
+  border: none;
+  border-radius: 0;
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-align: center;
+  margin: 0;
+}
+
+#agentshield-app .as-block-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 24px;
+  margin: 0 !important;
+  border: none !important;
+  border-bottom: 1px solid color-mix(in srgb, var(--as-block) 35%, transparent) !important;
+  border-radius: 0 !important;
+  background: var(--as-block-container) !important;
+  color: var(--as-on-block-container) !important;
+  font-family: var(--as-font);
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 500;
+}
+
+#agentshield-app .as-block-banner .as-banner-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+#agentshield-app .as-block-banner-text {
+  color: inherit;
+  flex: 1 1 auto;
+}
+
+#agentshield-app .as-block-banner .as-banner-close {
+  margin-left: auto;
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 6px;
+}
+
+#agentshield-app .as-block-banner .as-banner-close:hover {
+  background: color-mix(in srgb, var(--as-block) 25%, transparent);
+}
+
+#agentshield-app #agentshield-block-banner {
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  border: none !important;
+}
+
+#agentshield-app #agentshield-block-banner > div {
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+}
+
+/* Chatbot */
+
+#agentshield-app #agentshield-chatbot {
+  background: transparent !important;
+  border: none !important;
+  padding: 6px 20px !important;
+  min-height: 280px;
+}
+
+#agentshield-app #agentshield-chatbot > div {
+  background: transparent !important;
+}
+
+#agentshield-app #agentshield-chatbot .wrapper {
+  background: transparent !important;
+  border: none !important;
+}
+
+#agentshield-app #agentshield-chatbot .top-panel,
+#agentshield-app #agentshield-chatbot .message-buttons {
+  display: none !important;
+}
+
+#agentshield-app #agentshield-chatbot .bubble-wrap {
+  overflow-x: hidden !important;
+  padding-right: 4px;
+  gap: 10px !important;
+  scrollbar-width: thin;
+  scrollbar-color: var(--as-border) transparent;
+}
+
+#agentshield-app #agentshield-chatbot .bubble-wrap::-webkit-scrollbar {
+  width: 6px;
+}
+
+#agentshield-app #agentshield-chatbot .bubble-wrap::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+#agentshield-app #agentshield-chatbot .bubble-wrap::-webkit-scrollbar-thumb {
+  background: var(--as-border);
+  border-radius: 3px;
+}
+
+#agentshield-app #agentshield-chatbot .message-wrap {
+  margin: 0 !important;
+}
+
+#agentshield-app #agentshield-chatbot .message-content p {
+  margin: 6px 0 !important;
+}
+
+#agentshield-app #agentshield-chatbot .message-row .message.panel-full-width {
+  max-width: 100% !important;
+  width: auto !important;
+}
+
+#agentshield-app #agentshield-chatbot .message-row {
+  max-width: 100%;
+  margin: 0 !important;
+}
+
+#agentshield-app #agentshield-chatbot .user-row {
+  justify-content: flex-end;
+}
+
+#agentshield-app #agentshield-chatbot .user-row .user.message {
+  max-width: 88%;
+  background: color-mix(in srgb, var(--as-accent) 20%, var(--as-elevated)) !important;
+  border: 1px solid color-mix(in srgb, var(--as-accent) 55%, transparent) !important;
+  border-radius: 10px !important;
+  padding: 10px 14px !important;
+  color: var(--as-text) !important;
+}
+
+#agentshield-app #agentshield-chatbot .bot-row {
+  justify-content: flex-start;
+}
+
+#agentshield-app #agentshield-chatbot .bot-row .bot.message {
+  max-width: 92%;
+  background: var(--as-elevated) !important;
+  border: 1px solid var(--as-border) !important;
+  border-radius: 10px !important;
+  padding: 12px 14px !important;
+  color: var(--as-text) !important;
+}
+
+#agentshield-app #agentshield-chatbot .message-row .message.panel-full-width {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+}
+
+#agentshield-app #agentshield-chatbot table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 12px 0;
+  border: 1px solid var(--as-border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--as-bg);
+}
+
+#agentshield-app #agentshield-chatbot th {
+  background: var(--as-card) !important;
+  color: var(--as-muted) !important;
+  font-family: var(--as-font);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px !important;
+  border: none !important;
+  border-bottom: 1px solid var(--as-border) !important;
+  text-align: left;
+}
+
+#agentshield-app #agentshield-chatbot td {
+  padding: 6px 12px !important;
+  border: none !important;
+  border-bottom: 1px solid var(--as-border) !important;
+  font-family: var(--as-font);
+  font-size: 13px;
+  color: var(--as-text) !important;
+  background: transparent !important;
+}
+
+#agentshield-app #agentshield-chatbot tr:last-child td {
+  border-bottom: none !important;
+}
+
+/* Composer */
+
+#agentshield-app .as-composer {
+  padding: 12px 20px 10px !important;
+  border-top: 1px solid var(--as-border) !important;
+  gap: 10px !important;
+  background: transparent !important;
+}
+
+#agentshield-app #agentshield-attached-count {
+  margin: 0 !important;
+  padding: 0 !important;
+  background: transparent !important;
+}
+
+#agentshield-app #agentshield-attached-count p {
+  margin: 0 !important;
+  color: var(--as-muted) !important;
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+#agentshield-app #agentshield-chat-attachments {
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  min-height: 0 !important;
+}
+
+#agentshield-app #agentshield-chat-attachments > div {
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+  background: transparent !important;
+}
+
+#agentshield-app .as-attachment-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#agentshield-app .as-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: var(--as-elevated);
+  border: 1px solid var(--as-border);
+  color: var(--as-text);
+}
+
+#agentshield-app .as-attachment-icon {
+  display: inline-flex;
+  color: var(--as-accent);
+  flex-shrink: 0;
+}
+
+#agentshield-app .as-attachment-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+#agentshield-app .as-attachment-name {
+  color: var(--as-text);
+  font-family: var(--as-font);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+#agentshield-app .as-attachment-status {
+  color: var(--as-muted);
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+#agentshield-app .as-attachment-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--as-muted);
+  cursor: pointer;
+  padding: 0;
+  margin-left: 2px;
+}
+
+#agentshield-app .as-attachment-remove:hover {
+  color: var(--as-text);
+  background: var(--as-card);
+}
+
+#agentshield-app #agentshield-composer-row {
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+#agentshield-app #agentshield-composer-row > div {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+#agentshield-app .as-hidden-file,
+#agentshield-app .as-hidden-bridge {
+  display: none !important;
+}
+
+#agentshield-app #agentshield-attach-btn {
+  width: 38px !important;
+  min-width: 38px !important;
+  max-width: 38px !important;
+  height: 38px !important;
+  min-height: 38px !important;
+  padding: 0 !important;
+  font-size: 0 !important;
+  color: transparent !important;
+  background-color: var(--as-elevated) !important;
+  border: 1px solid var(--as-border) !important;
+  border-radius: 10px !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%238FA0BC' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14.5 9.5 8.2 15.8a3.2 3.2 0 0 1-4.5-4.5l7.2-7.2a2.1 2.1 0 0 1 3 3L6.7 14.3a1 1 0 0 1-1.4-1.4l6.2-6.2'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 18px 18px;
+  flex: 0 0 auto !important;
+}
+
+#agentshield-app #agentshield-message-box {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  min-width: 0;
+}
+
+#agentshield-app #agentshield-message-box textarea,
+#agentshield-app #agentshield-message-box input {
+  background: var(--as-bg) !important;
+  color: var(--as-text) !important;
+  border: 1px solid var(--as-border) !important;
+  border-radius: 10px !important;
+  padding: 10px 14px !important;
+  font-family: var(--as-font) !important;
+  font-size: 13px !important;
+  line-height: 18px !important;
+  min-height: 38px;
+  height: 38px;
+  resize: none;
+}
+
+#agentshield-app #agentshield-message-box input::placeholder,
+#agentshield-app #agentshield-message-box textarea::placeholder {
+  color: var(--as-muted) !important;
+}
+
+#agentshield-app #agentshield-send-btn {
+  background-color: var(--as-accent) !important;
+  color: var(--as-on-accent) !important;
+  border: none !important;
+  border-radius: 10px !important;
+  min-height: 38px;
+  height: 38px;
+  min-width: 92px;
+  padding: 0 18px 0 34px !important;
+  font-family: var(--as-font) !important;
+  font-size: 14px !important;
+  font-weight: 500 !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%230B1220' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 10 17 3l-5 14-2.2-5.3L3 10Z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: 13px center;
+  background-size: 15px 15px;
+  flex: 0 0 auto !important;
+}
+
+#agentshield-app #agentshield-send-btn:hover {
+  opacity: 0.92;
+}
+
+/* Live activity */
+
+#agentshield-app .as-live-head-right {
+  align-items: center;
+  gap: 10px;
+  width: auto !important;
+  flex: 0 0 auto;
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+#agentshield-app .as-muted-note {
+  color: var(--as-muted);
+  font-family: var(--as-font);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+#agentshield-app #agentshield-refresh-activity {
+  background: var(--as-elevated) !important;
+  border: 1px solid var(--as-border) !important;
+  color: var(--as-text) !important;
+  border-radius: 6px !important;
+  font-family: var(--as-font) !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  padding: 5px 12px !important;
+  min-height: 28px;
+  width: auto !important;
+  min-width: 0 !important;
+}
+
+#agentshield-app #agentshield-live-table {
+  margin: 16px 24px 0 !important;
+  width: auto !important;
+  background: var(--as-bg) !important;
+  border: 1px solid var(--as-border) !important;
+  border-radius: 10px !important;
+  overflow: hidden;
+  box-shadow: none !important;
+}
+
+#agentshield-app #agentshield-live-table .header-row,
+#agentshield-app #agentshield-live-table .toolbar {
+  display: none !important;
+}
+
+#agentshield-app #agentshield-live-table .table-container {
+  overflow-x: hidden !important;
+  border: none !important;
+}
+
+#agentshield-app #agentshield-live-table .virtual-table-viewport {
+  max-height: none !important;
+  height: auto !important;
+  overflow: hidden !important;
+}
+
+#agentshield-app #agentshield-live-table .upload-container {
+  height: auto !important;
+  min-height: 0 !important;
+}
+
+#agentshield-app #agentshield-live-table .virtual-row {
+  min-height: 0 !important;
+  height: auto !important;
+}
+
+#agentshield-app #agentshield-live-table .header-table .sizing-body,
+#agentshield-app #agentshield-live-table .header-table tbody[aria-hidden="true"] {
+  display: none !important;
+}
+
+#agentshield-app #agentshield-live-table .header-table .cell-wrap {
+  padding: 7px 4px !important;
+  min-height: 0 !important;
+  height: auto !important;
+}
+
+#agentshield-app #agentshield-live-table .body-cell .cell-wrap {
+  padding: 6px 4px !important;
+  min-height: 0 !important;
+  height: auto !important;
+  align-items: center !important;
+}
+
+#agentshield-app #agentshield-live-table .body-cell .cell-wrap .wrap {
+  line-height: 14px !important;
+  white-space: normal !important;
+  overflow-wrap: normal !important;
+  word-break: normal !important;
+}
+
+#agentshield-app #agentshield-live-table .body-cell[data-col="2"] .wrap {
+  white-space: nowrap !important;
+}
+
+#agentshield-app #agentshield-live-table .body-cell[data-col="1"] .wrap,
+#agentshield-app #agentshield-live-table .body-cell[data-col="6"] .wrap {
+  white-space: nowrap !important;
+}
+
+#agentshield-app #agentshield-live-table table {
+  width: 100% !important;
+  table-layout: fixed !important;
+  border-collapse: collapse;
+  font-family: var(--as-font);
+  background: transparent !important;
+}
+
+#agentshield-app #agentshield-live-table th:nth-child(1),
+#agentshield-app #agentshield-live-table td:nth-child(1) { width: 11%; }
+#agentshield-app #agentshield-live-table th:nth-child(2),
+#agentshield-app #agentshield-live-table td:nth-child(2) { width: 17%; }
+#agentshield-app #agentshield-live-table th:nth-child(3),
+#agentshield-app #agentshield-live-table td:nth-child(3) { width: 11%; }
+#agentshield-app #agentshield-live-table th:nth-child(4),
+#agentshield-app #agentshield-live-table td:nth-child(4) { width: 17%; }
+#agentshield-app #agentshield-live-table th:nth-child(5),
+#agentshield-app #agentshield-live-table td:nth-child(5) { width: 13%; }
+#agentshield-app #agentshield-live-table th:nth-child(6),
+#agentshield-app #agentshield-live-table td:nth-child(6) { width: 20%; }
+#agentshield-app #agentshield-live-table th:nth-child(7),
+#agentshield-app #agentshield-live-table td:nth-child(7) { width: 11%; }
+
+#agentshield-app #agentshield-live-table th,
+#agentshield-app #agentshield-live-table td {
+  white-space: normal !important;
+  overflow-wrap: normal;
+  word-break: normal;
+  line-height: 15px !important;
+}
+
+#agentshield-app #agentshield-live-table td:nth-child(1),
+#agentshield-app #agentshield-live-table td:nth-child(7) {
+  white-space: nowrap !important;
+  font-size: 10px !important;
+}
+
+#agentshield-app #agentshield-live-table thead th {
+  background: var(--as-elevated) !important;
+  color: var(--as-muted) !important;
+  font-family: var(--as-font) !important;
+  font-size: 9.5px !important;
+  font-weight: 600 !important;
+  text-transform: none !important;
+  padding: 8px 4px !important;
+  border: none !important;
+  border-bottom: 1px solid var(--as-border) !important;
+  white-space: nowrap !important;
+  overflow: hidden;
+}
+
+#agentshield-app #agentshield-live-table td {
+  background: transparent !important;
+  color: var(--as-text) !important;
+  font-family: var(--as-font) !important;
+  font-size: 10.5px !important;
+  line-height: 15px !important;
+  padding: 7px 4px !important;
+  border: none !important;
+  border-bottom: 1px solid var(--as-border) !important;
+  vertical-align: middle;
+}
+
+#agentshield-app #agentshield-live-table .as-chip,
+#agentshield-app #agentshield-live-table .as-pill {
+  display: inline-block;
+  font-size: 8.5px !important;
+  line-height: 13px !important;
+  padding: 1px 3px !important;
+  white-space: nowrap !important;
+  letter-spacing: 0 !important;
+}
+
+#agentshield-app #agentshield-live-table .as-tool-name {
+  font-size: 10px !important;
+  white-space: nowrap;
+}
+
+#agentshield-app #agentshield-live-table tbody tr:last-child td {
+  border-bottom: none !important;
+}
+
+#agentshield-app #agentshield-live-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--as-elevated) 60%, transparent) !important;
+}
+
+#agentshield-app #agentshield-live-table .as-chip,
+#agentshield-app #agentshield-live-table .as-pill {
+  margin: 0;
+}
+
+#agentshield-app .as-tool-name {
+  color: var(--as-text);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+#agentshield-app .as-owasp {
+  font-family: var(--as-font);
+  font-size: 11px;
+  padding: 1px 7px;
+  background: var(--as-elevated);
+  color: var(--as-text);
+  border-color: var(--as-border);
+}
+
+#agentshield-app .as-owasp-empty {
+  color: var(--as-muted);
+  background: transparent;
+}
+
+#agentshield-app #agentshield-live-selected {
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  border: none !important;
+}
+
+#agentshield-app #agentshield-live-selected > div {
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+}
+
+#agentshield-app .as-selected-card {
+  margin: 16px 24px 0;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: var(--as-card);
+  border: 1px solid var(--as-border);
+}
+
+#agentshield-app .as-selected-label {
+  color: var(--as-muted);
+  font-size: 12px;
+  line-height: 16px;
+  margin-bottom: 4px;
+}
+
+#agentshield-app .as-selected-text {
+  color: var(--as-text);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+#agentshield-app #agentshield-live-note {
+  margin: 12px 24px 20px !important;
+  padding: 0 !important;
+  background: transparent !important;
+  border: none !important;
+}
+
+#agentshield-app #agentshield-live-note p {
+  margin: 0 !important;
+  color: var(--as-muted) !important;
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* Sandbox damage */
+
+#agentshield-app .as-damage-wrap {
+  position: relative;
+  padding: 0 !important;
+  gap: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  margin: 24px 0 0 !important;
+}
+
+#agentshield-app #agentshield-damage-wrap:not(:has(.as-damage-panel)) {
+  display: none !important;
+}
+
+#agentshield-app #agentshield-reset-sandbox {
+  position: absolute;
+  top: 20px;
+  right: 24px;
+  z-index: 3;
+  width: auto !important;
+  min-width: 0 !important;
+  background: var(--as-elevated) !important;
+  color: var(--as-text) !important;
+  border: 1px solid var(--as-border) !important;
+  border-radius: 8px !important;
+  font-family: var(--as-font) !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  padding: 6px 12px !important;
+  min-height: 30px;
+}
+
+#agentshield-app #agentshield-damage-panel {
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  border: none !important;
+}
+
+#agentshield-app .as-damage-panel {
+  background: var(--as-card) !important;
+  border: 1px solid color-mix(in srgb, var(--as-block) 55%, transparent) !important;
+  border-radius: 10px !important;
+  padding: 20px 24px !important;
+  margin: 0 !important;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-damage-ok {
+  border-color: color-mix(in srgb, var(--as-allow) 50%, transparent) !important;
+}
+
+#agentshield-app .as-damage-title {
+  color: var(--as-on-block-container);
+  font-family: var(--as-font);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+#agentshield-app .as-damage-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+  margin-top: 14px;
+}
+
+#agentshield-app .as-damage-label {
+  color: var(--as-muted);
+  font-family: var(--as-font);
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+
+#agentshield-app .as-damage-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--as-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+#agentshield-app .as-damage-table th {
+  background: var(--as-elevated);
+  color: var(--as-muted);
+  font-family: var(--as-font);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--as-border);
+}
+
+#agentshield-app .as-damage-table td {
+  padding: 8px 12px;
+  font-family: var(--as-font);
+  font-size: 13px;
+  color: var(--as-text);
+  border-bottom: 1px solid var(--as-border);
+}
+
+#agentshield-app .as-damage-table tr:last-child td {
+  border-bottom: none;
+}
+
+#agentshield-app .as-damage-table td code {
+  font-family: var(--as-font-mono);
+  font-size: 12px;
+  color: var(--as-text);
+  background: transparent;
+  padding: 0;
+}
+
+#agentshield-app .as-damage-table .as-num {
+  text-align: right;
+}
+
+#agentshield-app .as-damage-empty {
+  color: var(--as-muted);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* Approval modal overlay */
+
+#agentshield-app #agentshield-approval-overlay {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 1000 !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  margin: 0 !important;
+  background: rgba(4, 8, 16, 0.72);
+  backdrop-filter: blur(2px);
+  border: none !important;
+}
+
+#agentshield-app #agentshield-approval-dialog {
+  width: 100%;
+  max-width: 500px;
+  background: var(--as-elevated) !important;
+  border: 1px solid var(--as-border) !important;
+  border-radius: 14px !important;
+  padding: 28px 32px 22px !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55) !important;
+  gap: 14px !important;
+  color: var(--as-text);
+  margin: 0 !important;
+}
+
+#agentshield-app #agentshield-approval-body {
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  border: none !important;
+}
+
+#agentshield-app .as-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+#agentshield-app .as-modal-title {
+  margin: 0;
+  font-family: var(--as-font);
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--as-text);
+}
+
+#agentshield-app .as-modal-section {
+  margin-bottom: 14px;
+}
+
+#agentshield-app .as-modal-label {
+  color: var(--as-muted);
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 16px;
+  margin-bottom: 3px;
+}
+
+#agentshield-app .as-modal-text {
+  color: var(--as-text);
+  font-family: var(--as-font);
+  font-size: 14px;
+  line-height: 21px;
+  font-weight: 600;
+}
+
+#agentshield-app .as-modal-divider {
+  border-top: 1px solid var(--as-border);
+  margin: 8px 0 2px;
+}
+
+#agentshield-app .as-modal-actions {
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 0 !important;
+  background: transparent !important;
+  margin: 0 !important;
+}
+
+#agentshield-app .as-modal-actions > div {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+#agentshield-app #agentshield-modal-reject {
+  background: transparent !important;
+  border: 1px solid var(--as-block) !important;
+  color: var(--as-on-block-container) !important;
+  border-radius: 10px !important;
+  padding: 9px 22px !important;
+  font-family: var(--as-font) !important;
+  font-size: 14px !important;
+  font-weight: 500 !important;
+  width: auto !important;
+  min-width: 92px;
+}
+
+#agentshield-app #agentshield-modal-approve {
+  background: var(--as-accent) !important;
+  color: var(--as-on-accent) !important;
+  border: none !important;
+  border-radius: 10px !important;
+  padding: 9px 22px !important;
+  font-family: var(--as-font) !important;
+  font-size: 14px !important;
+  font-weight: 500 !important;
+  width: auto !important;
+  min-width: 92px;
+}
+
+#agentshield-app #agentshield-modal-hint,
+#agentshield-app #agentshield-modal-readonly {
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  border: none !important;
+}
+
+#agentshield-app .as-modal-hint,
+#agentshield-app .as-modal-note {
+  text-align: right;
+  color: var(--as-muted);
+  font-family: var(--as-font);
+  font-size: 12px;
+  line-height: 18px;
+}

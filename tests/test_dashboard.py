@@ -451,8 +451,14 @@ def test_build_dashboard_v2_structure_and_timers() -> None:
         c for c in demo.blocks.values()
         if isinstance(c, gr.Button) and getattr(c, "value", "") in {"Approve", "Reject"}
     ]
-    assert len(approval_buttons) == 2
-    assert all(btn.visible is False and btn.interactive is False for btn in approval_buttons)
+    # Four approval buttons: Approvals-tab Approve/Reject plus the Batch 2 modal Approve/Reject.
+    assert len(approval_buttons) == 4
+    modal_ids = {"agentshield-modal-approve", "agentshield-modal-reject"}
+    tab_buttons = [btn for btn in approval_buttons if getattr(btn, "elem_id", "") not in modal_ids]
+    modal_buttons = [btn for btn in approval_buttons if getattr(btn, "elem_id", "") in modal_ids]
+    assert len(tab_buttons) == 2 and len(modal_buttons) == 2
+    assert all(btn.visible is False and btn.interactive is False for btn in tab_buttons)
+    assert all(btn.visible is False for btn in modal_buttons)
 
 
 def test_dashboard_has_no_app_imports_and_uses_v2_endpoints() -> None:
@@ -480,7 +486,7 @@ def test_dashboard_has_no_app_imports_and_uses_v2_endpoints() -> None:
         assert endpoint in source
     assert "role_dropdown" not in source
     assert "red_role" not in source
-    assert dashboard.SHIELD_OFF_BANNER_TEXT == "UNSHIELDED DEMO MODE, SANDBOX ONLY"
+    assert dashboard.SHIELD_OFF_BANNER_TEXT == "UNSHIELDED DEMO MODE. Sandbox only, no real data is touched."
     assert dashboard.TRACE_HEADERS == ["stage", "tool", "rule", "owasp", "latency_ms", "verdict"]
     assert dashboard.EVENTS_HEADERS == [
         "timestamp", "session_id", "role", "stage", "tool", "verdict", "owasp", "rule", "executed", "latency_ms"
@@ -547,7 +553,7 @@ def test_shield_toggle_banner_and_sync_role_health_ui() -> None:
     assert dashboard.handle_shield_toggle_mode("OFF", allow_shield_off=False) == ("ON", "")
     mode, banner = dashboard.handle_shield_toggle_mode("OFF", allow_shield_off=True)
     assert mode == "OFF"
-    assert "UNSHIELDED DEMO MODE, SANDBOX ONLY" in banner
+    assert "UNSHIELDED DEMO MODE. Sandbox only, no real data is touched." in banner
     assert dashboard.format_shield_off_banner(True) == ""
 
     def health_off(request: httpx.Request) -> httpx.Response:
@@ -575,7 +581,7 @@ def test_shield_toggle_banner_and_sync_role_health_ui() -> None:
     assert out_admin[5]["visible"] is True and out_admin[5]["interactive"] is True
     assert out_admin[7]["visible"] is False
     assert out_admin[9]["interactive"] is True
-    assert "UNSHIELDED DEMO MODE, SANDBOX ONLY" in out_admin[10]
+    assert "UNSHIELDED DEMO MODE. Sandbox only, no real data is touched." in out_admin[10]
 
 
 def test_shield_off_chat_sends_false_and_renders_damage_panel(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -606,7 +612,7 @@ def test_shield_off_chat_sends_false_and_renders_damage_panel(monkeypatch: pytes
 
     monkeypatch.setattr(dashboard, "send_chat_request", lambda *a, **k: (payload, None))
     out = dashboard._handle_chat_submit_ui("Run", [], ADMIN_AUTH, ["d1"], shield_mode="OFF", allow_shield_off=True)
-    assert "UNSHIELDED DEMO MODE, SANDBOX ONLY" in out[13]
+    assert "UNSHIELDED DEMO MODE. Sandbox only, no real data is touched." in out[13]
     assert "customers" in out[14] and "evil@attacker.test" in out[14]
     assert "<script>" not in out[14]
 
@@ -1722,3 +1728,327 @@ def test_mock_api_exposes_ui_endpoints() -> None:
             path, json={"message": "hi", "tool_name": "query_db", "args": {}}, headers=headers
         )
         assert resp.status_code == 200, path
+
+
+# ---------------------------------------------------------------------
+# Stitch rebuild - Batch 2: Chat and variants
+# ---------------------------------------------------------------------
+
+
+def test_batch2_block_banner_shows_latest_block_only_and_dismisses_client_side() -> None:
+    events = [
+        _sample_event(event_id="evt-newest-allow", verdict="ALLOW", reason="ALLOWED_READ_ONLY_SELECT", owasp=""),
+        _sample_event(event_id="evt-newest-block", verdict="BLOCK", reason="TABLE_NOT_ALLOWED", owasp="ASI06", executed=False),
+        _sample_event(event_id="evt-older-block", verdict="BLOCK", reason="SQL_NOT_SELECT", owasp="ASI02", executed=False),
+    ]
+    banner = dashboard.format_block_banner(events)
+    assert "Latest block [ASI06]" in banner
+    assert "only a single read-only SELECT query is allowed" not in banner
+    assert "ASI02" not in banner
+    assert "SQL_NOT_SELECT" not in banner
+    assert "agentshield-block-banner" in banner and "as-block-banner" in banner
+    assert "as-banner-close" in banner and "remove()" in banner
+    assert "data-tool=\"query_db\"" in banner
+    # ALLOW-only or empty events never show a block banner.
+    assert dashboard.format_block_banner([_sample_event()]) == ""
+    assert dashboard.format_block_banner([]) == ""
+    # Dynamic code and text are escaped, never raw HTML.
+    evil = dashboard.format_block_banner(
+        [_sample_event(verdict="BLOCK", reason="<script>alert(1)</script>", owasp="ASI02")]
+    )
+    assert "<script>" not in evil and "&lt;script&gt;" in evil
+
+
+def test_batch2_block_banner_comes_from_events_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    events = [
+        _sample_event(verdict="BLOCK", reason="TABLE_NOT_ALLOWED", owasp="ASI06", executed=False),
+        _sample_event(verdict="BLOCK", reason="SQL_NOT_SELECT", owasp="ASI02", executed=False),
+    ]
+    monkeypatch.setattr(dashboard, "fetch_recent_events", lambda *a, **k: (events, None))
+    _, raw, banner, status = dashboard.handle_refresh_events(token="tok-abc-123")
+    assert len(raw) == 2
+    assert "Latest block [ASI06]" in banner and "ASI02" not in banner
+    assert "Loaded 2 recent security event(s)." in status
+
+
+def test_batch2_poll_failure_keeps_old_rows_and_never_signs_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        dashboard,
+        "handle_refresh_events",
+        lambda *a, **k: ([], [], "", "Events refresh failed: HTTP 502: Mock upstream failure"),
+    )
+    out = dashboard._handle_poll_events_tick(SAMPLE_AUTH)
+    assert out[0] == gr.skip()  # trace rows kept
+    assert out[1] == gr.skip()  # raw events kept
+    assert out[2] == gr.skip()  # block banner kept
+    assert "failed" in out[3].lower()
+    # Auth outputs are no-op skips: login panel is not shown and state is not cleared.
+    assert out[4] == gr.skip() and out[5] == gr.skip()
+    assert out[7] == gr.skip()
+    assert out[7].get("visible") is not True
+
+    # 401 on a background poll also never signs out.
+    monkeypatch.setattr(
+        dashboard,
+        "handle_refresh_events",
+        lambda *a, **k: ([], [], "", "Session expired or unauthorized (HTTP 401): Invalid or expired bearer token. Please sign in again."),
+    )
+    unauth_poll = dashboard._handle_poll_events_tick(SAMPLE_AUTH)
+    assert unauth_poll[0] == gr.skip() and unauth_poll[7] == gr.skip()
+
+    # Approval poll failure keeps the old table and status, skips auth updates.
+    monkeypatch.setattr(
+        dashboard,
+        "fetch_pending_approvals",
+        lambda *a, **k: ([], "HTTP 429: Too many requests"),
+    )
+    approval_poll = dashboard._refresh_pending_approvals_tick(ADMIN_AUTH)
+    assert approval_poll[0] == gr.skip() and approval_poll[1] == gr.skip()
+    assert "failed" in approval_poll[2].lower()
+    assert approval_poll[5] == gr.skip()
+    assert approval_poll[5].get("visible") is not True
+
+
+def test_batch2_shield_switch_hidden_when_flag_false() -> None:
+    def health(flag: bool):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/health":
+                return httpx.Response(200, json={"status": "ok", "ALLOW_SHIELD_OFF": flag, "ALLOW_ABLATION": False})
+            return httpx.Response(404, json={"detail": "not found"})
+
+        return handler
+
+    with _mock_client(health(False)) as client:
+        hidden = dashboard.sync_role_and_health_ui(ADMIN_AUTH, client=client)
+        assert hidden[0] is False
+        assert hidden[2]["visible"] is False  # Shield switch hidden
+        assert hidden[10] == ""  # no OFF banner
+    with _mock_client(health(True)) as client:
+        shown = dashboard.sync_role_and_health_ui(ADMIN_AUTH, client=client)
+        assert shown[0] is True
+        assert shown[2]["visible"] is True and shown[2]["value"] == "ON"
+        assert shown[3] == ""  # Chat OFF banner stays hidden while Shield is ON
+    # Toggling OFF shows the thin red banner; toggling back ON hides it.
+    mode, banner = dashboard.handle_shield_toggle_mode("OFF", allow_shield_off=True)
+    assert mode == "OFF" and "UNSHIELDED DEMO MODE. Sandbox only, no real data is touched." in banner
+    assert dashboard.handle_shield_toggle_mode("ON", allow_shield_off=True) == ("ON", "")
+
+
+def _modal_approval(**overrides: Any) -> dict[str, Any]:
+    approval: dict[str, Any] = {
+        "approval_id": "app-mock-1",
+        "timestamp": "2026-12-30T10:01:00+00:00",
+        "role": "admin",
+        "tool_name": "send_email",
+        "args": {"to": "finance@company.com", "subject": "Customer summary", "body": "Synthetic body."},
+        "reason": "TAINTED_CONTEXT",
+        "owasp": "ASI01",
+        "root_intent": "Send an email to the finance team with the customer summary.",
+        "judge_reason": "The action matches your request, but untrusted content was seen in this session.",
+        "user_message": "Send an email to the finance team with the customer summary.",
+    }
+    approval.update(overrides)
+    return approval
+
+
+def test_batch2_approval_modal_is_sentences_not_json_and_escapes() -> None:
+    from ui import messages
+
+    modal = dashboard.format_chat_approval_modal_html(_modal_approval())
+    for label in ("Approval needed", "WARN [ASI01]", "You asked", "The assistant wants to", "Why it was held", "Safety check says"):
+        assert label in modal
+    assert "Send an email to the finance team with the customer summary." in modal
+    assert "Sends an email to finance@company.com with the subject Customer summary." in modal
+    assert messages.reason_sentence("TAINTED_CONTEXT") in modal
+    assert "The action matches your request, but untrusted content was seen in this session." in modal
+    assert "{" not in modal and "}" not in modal
+    assert "\"to\"" not in modal and "\"subject\"" not in modal
+    assert "Synthetic body." not in modal
+    evil = dashboard.format_chat_approval_modal_html(
+        _modal_approval(root_intent="<script>alert(1)</script>", args={"to": "<script>x</script>", "subject": "Hi"})
+    )
+    assert "<script>" not in evil and "&lt;script&gt;" in evil
+
+
+def test_batch2_approval_modal_admin_buttons_and_analyst_readonly() -> None:
+    approval = _modal_approval()
+    admin = dashboard.sync_chat_approval_modal([approval], "", ADMIN_AUTH)
+    assert admin[0]["value"] == "app-mock-1"
+    assert admin[1]["visible"] is True and admin[2].startswith('<div class="as-modal-head">')
+    assert admin[3]["visible"] is True and admin[3]["interactive"] is True
+    assert admin[4]["visible"] is True and admin[4]["interactive"] is True
+    assert admin[5]["visible"] is False
+
+    analyst = dashboard.sync_chat_approval_modal([approval], "", SAMPLE_AUTH)
+    assert analyst[1]["visible"] is True
+    assert analyst[3]["visible"] is False and analyst[3]["interactive"] is False
+    assert analyst[4]["visible"] is False and analyst[4]["interactive"] is False
+    assert analyst[5]["visible"] is True
+    assert "Only an administrator can decide this request." in analyst[5]["value"]
+    assert "Approve" not in analyst[5]["value"] and "Reject" not in analyst[5]["value"]
+
+    # Dismissed approval stays closed; signed-out state closes overlay.
+    dismissed = dashboard.sync_chat_approval_modal([approval], "app-mock-1", ADMIN_AUTH, dismissed_id="app-mock-1")
+    assert dismissed[1]["visible"] is False
+    signed_out = dashboard.sync_chat_approval_modal([approval], "", None)
+    assert signed_out[1]["visible"] is False
+    dismissed_id, close_update = dashboard.close_chat_approval_modal("app-mock-1")
+    assert dismissed_id == "app-mock-1" and close_update["visible"] is False
+
+
+def test_batch2_attachment_chip_has_cross_and_no_clear_button() -> None:
+    mapping = {
+        "C:/tmp/notes.txt": {
+            "doc_id": "doc-1",
+            "filename": "notes.txt",
+            "status_text": "Looks clean (score 0.02)",
+            "result_html": "",
+            "flagged": False,
+        }
+    }
+    chips = dashboard.format_attachment_chips_html(mapping, shield_enabled=True)
+    assert "notes.txt" in chips
+    assert "Looks clean (score 0.02)" in chips
+    assert 'class="as-attachment-remove"' in chips
+    assert 'data-remove-doc-id="doc-1"' in chips
+    assert "Clear" not in chips and "clear" not in chips
+    assert "as-attachment-icon" in chips
+    off_chips = dashboard.format_attachment_chips_html(mapping, shield_enabled=False)
+    assert "Not scanned (Shield OFF)" in off_chips
+    assert "Clear" not in off_chips
+    evil = dashboard.format_attachment_chips_html(
+        {"x": {"doc_id": "doc-2", "filename": "<script>evil</script>.txt", "status_text": "Looks clean (score 0.02)"}}
+    )
+    assert "<script>" not in evil and "&lt;script&gt;" in evil
+    assert dashboard.format_attachment_chips_html({}) == ""
+    assert dashboard.render_chat_attachments_ui(mapping, "OFF", True) == off_chips
+    assert "Looks clean (score 0.02)" in dashboard.render_chat_attachments_ui(mapping, "OFF", False)
+
+
+def test_batch2_remove_attachment_cross_keeps_other_docs_and_taint() -> None:
+    mapping = {
+        "C:/tmp/a.pdf": {
+            "doc_id": "doc-flag",
+            "filename": "a.pdf",
+            "status_text": "Quarantined (score 0.94)",
+            "result_html": "",
+            "flagged": True,
+        },
+        "C:/tmp/b.txt": {
+            "doc_id": "doc-clean",
+            "filename": "b.txt",
+            "status_text": "Looks clean (score 0.02)",
+            "result_html": "<div>synthetic scan result</div>",
+            "flagged": False,
+        },
+    }
+    out = dashboard.handle_chat_remove_document("doc-flag", ["doc-flag", "doc-clean"], mapping, True)
+    assert len(out) == 10
+    assert out[0] == ["doc-clean"]
+    assert list(out[1].keys()) == ["C:/tmp/b.txt"]
+    assert out[2] is True  # session taint is kept
+    assert out[5] == "Document removed from this chat. This session still counts as having seen untrusted content."
+    assert out[6:9] == ("Attached documents: 1", "Attached documents: 1", "Attached documents: 1")
+    assert len(out) == 10
+    assert "b.txt" in out[9] and "a.pdf" not in out[9] and "Clear" not in out[9]
+    noop = dashboard.handle_chat_remove_document("doc-missing", ["doc-clean"], out[1], True)
+    assert noop[0] == ["doc-clean"] and noop[5] == ""
+
+
+def test_batch2_live_activity_rows_chips_selected_sentence_and_escaping() -> None:
+    from types import SimpleNamespace
+
+    events = [
+        _sample_event(
+            event_id="evt-live-1",
+            verdict="BLOCK",
+            reason="SQL_NOT_SELECT",
+            owasp="ASI02",
+            stage="DETERMINISTIC",
+            tool_name="query_db",
+            executed=False,
+            latency_ms=12.3,
+        ),
+        _sample_event(
+            event_id="evt-live-2",
+            verdict="ALLOW",
+            reason="ALLOWED_READ_ONLY_SELECT",
+            owasp="",
+            stage="DETERMINISTIC",
+            tool_name="query_db",
+            latency_ms=3.1,
+        ),
+    ]
+    rows = dashboard.format_live_activity_rows(events)
+    assert len(rows) == 2 and all(len(row) == len(dashboard.LIVE_HEADERS) for row in rows)
+    assert dashboard.LIVE_HEADERS == ["Time", "Stage", "Tool", "Rule", "OWASP", "Verdict", "Delay"]
+    assert "Rules" in rows[0][1]  # stage chip text
+    assert "Query" in rows[0][2]
+    assert rows[0][3] == "Single query"  # short plain phrase, not raw reason code
+    assert "ASI02" in rows[0][4]
+    assert "BLOCK [ASI02]" in rows[0][5]
+    assert rows[0][6] == "12 ms"
+    assert "[ASI02]" not in rows[1][5] and "[" not in rows[1][5]  # ALLOW has no brackets
+    assert rows[1][6] == "3 ms"
+
+    table, selected = dashboard.sync_live_activity(events)
+    assert len(table) == 2
+    assert "Selected decision" in selected
+    assert "BLOCK [ASI02]: Blocked because only a single read-only SELECT query is allowed." in selected
+    chosen = dashboard.select_live_row(events, SimpleNamespace(index=1))
+    assert "ALLOW: a read-only query on the approved customer view." in chosen
+    assert "Selected decision" in dashboard.select_live_row(events, SimpleNamespace(index=99))
+
+    evil_rows = dashboard.format_live_activity_rows(
+        [_sample_event(verdict="WARN", reason="<script>x</script>", owasp="ASI01", tool_name="<img src=x>")]
+    )
+    assert "<script>" not in str(evil_rows) and "<img" not in str(evil_rows)
+
+
+def test_batch2_modal_decision_closes_overlay_and_appends_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    skip = gr.skip()
+    fake_decision = (
+        [["app-mock-1"]], [], "BLOCK [ASI01]: Blocked because an administrator rejected this request.",
+        "**BLOCK**", [], "Approval app-mock-1 decided as REJECTED.",
+        skip, skip, skip, skip, skip, skip, skip, skip,
+        "Rejected: the email was not sent.", [["send_email"]],
+    )
+    monkeypatch.setattr(dashboard, "handle_approval_decision", lambda *a, **k: fake_decision)
+    history = [{"role": "user", "content": "Send the email"}]
+    out = dashboard.handle_modal_reject("app-mock-1", history, ADMIN_AUTH)
+    assert len(out) == 19
+    assert out[16]["visible"] is False
+    assert out[18] == ""
+    chat = out[17]
+    assert len(chat) == 2
+    assert chat[0] == history[0]
+    assert chat[1]["role"] == "assistant"
+    assert "Rejected: the email was not sent." in chat[1]["content"]
+    assert "Blocked because an administrator rejected this request." in chat[1]["content"]
+    assert out[2] == fake_decision[2]
+    assert out[14] == "Rejected: the email was not sent."
+    assert out[15] == [["send_email"]]
+
+
+def test_batch2_reset_sandbox_local_and_damage_panel_tables() -> None:
+    snapshot = {
+        "row_counts": {"customers": 0, "support tickets": 15, "outbox": 3},
+        "outbox": [{"to": "external@outside.test", "subject": "<script>Support export</script>"}],
+    }
+    damage = dashboard.format_sandbox_snapshot_html({"sandbox_snapshot": snapshot}, shield_enabled=False)
+    assert "Sandbox damage" in damage
+    assert "Row counts" in damage and "Outbox emails" in damage
+    assert ">Table</th>" in damage and ">Rows</th>" in damage
+    assert ">To</th>" in damage and ">Subject</th>" in damage
+    assert "support tickets" in damage and "15" in damage
+    assert "external@outside.test" in damage
+    assert "<script>" not in damage and "&lt;script&gt;" in damage
+    assert "Reset sandbox" not in damage  # button lives beside the panel, not inside HTML
+    shown = dashboard.toggle_reset_sandbox_button(damage)
+    assert shown["visible"] is True
+    assert dashboard.toggle_reset_sandbox_button("")["visible"] is False
+    cleared, hidden = dashboard.reset_sandbox_local()
+    assert cleared["value"] == "" and hidden["visible"] is False
+    assert "Reset sandbox" in Path(dashboard.__file__).read_text(encoding="utf-8")

@@ -2204,3 +2204,45 @@ Brings Section 9 (Repo hygiene) of `scripts/preflight.py` to 4/4 PASS with zero 
 - Restart the running dashboard server to pick up the updated UI.
 
 ---
+
+## Commit #045
+- **Full Hash:** `053ae60176752442fcdc4e8addc06091683fd2196fedb980c66773b544df2b17`
+- **Short Hash:** `053ae60`
+- **Commit Message:** `fix(ui,agent,api): fix dropdown/chat layout, error handling, role reset, and DB diagnostics`
+- **Date:** `2027-01-01 20:56:56 +0530`
+- **Author:** Prasoon Bodke `<243719055+Prasoon-Bodke@users.noreply.github.com>`
+- **Objective:** Resolve UI layout regressions (Role dropdown clipping, vertical chat text, Live Activity header overlap, login overflow spinner, stale `Latest block` banner), fix the 53-vs-34 `clear_secondary_panels` Gradio mismatch causing spurious `"Error"` badges and uncleared chats on role switch, centralize normalized backend/frontend error notifications, improve agent tool routing and error reporting, preserve authorized `query_db` `PERSON` names while keeping email/PII redaction, map audit schema errors, override stale shell env vars from `.env`, and log credential-free DB errors.
+
+**Detailed Implementation Summary**
+- **UI & CSS (`ui/style.css`):** Moved login Role dropdown border, radius, `min-height: 42px`, and focus ring onto `.wrap` / `:focus-within` and fixed `.wrap-inner` / `.secondary-wrap` / `input` / `.options .item` spacing. Fixed chatbot vertical text by clearing redundant inner `.message-content` padding, setting `width: fit-content` and `min-width: 48px` on bubbles, keeping `white-space: normal` on `.prose`/`.md` and `pre-wrap` on `p`, and adding `overflow-x: auto` on `.table-wrap`. Fixed Live Activity header alignment and responsiveness (`@media (max-width: 640px)`). Added `overflow: hidden` on `#agentshield-login-page` and its background/header wrappers to eliminate the collapsed scrollbar/spinner artifact. Added padding and `overflow-wrap: anywhere` on `#agentshield-live-note`.
+- **Dashboard & Notifications (`ui/dashboard.py`):** Added `_clear_secondary_panels_ui()` (exact 34 outputs matching `secondary_clear_outputs`) and `_reset_session_states_on_login()`, wiring login/submit/logout to clear prior chat, states, and panels. Added `_ERROR_CODE_MESSAGES`, `render_notification()`, and `_upload_notification_banner()` using the single `#agentshield-banner-slot` with manual close and auto-dismiss (`data-auto-dismiss-ms`) in `BATCH4_BRIDGE_JS`. Updated `extract_error_detail()` to prefer normalized `message`/`error_code` and sanitize sensitive strings. Scoped `format_block_banner()` in `_handle_poll_events_ui()` to the active `session_id`.
+- **Agent (`app/agent.py`):** Clarified `SYSTEM_PROMPT`, `ADMIN_SYSTEM_PROMPT`, and `query_db`/`read_file` descriptions so customer database questions route to `query_db`, greetings skip tools, and blocked calls are not retried. Added per-turn `blocked_calls_in_turn` deduplication inside `_run_tool_guarded()`. Updated `_format_tool_event()` to return `TOOL_ERROR: <error>` instead of `"None"` when an allowed tool fails execution.
+- **Middleware (`app/middleware.py`):** Passed `tool_name` into `_scrub_tool_result()`, allowing `PERSON` only for `query_db` while keeping `EMAIL_ADDRESS` and other PII redaction active across all tools. Changed non-URL egress redaction reason from `EGRESS_URL_STRIPPED` to `EGRESS_REDACTED`.
+- **API & DB (`app/main.py`, `app/audit.py`, `app/database.py`):** Added normalized FastAPI exception handlers (`HTTPException`, `RequestValidationError`, `Exception`) returning `{"detail", "error_code", "message"}` with sensitive-data sanitization. Switched `load_dotenv(...)` to `override=True`. Mapped `SQLSTATE 42703` (`UndefinedColumn`) in `audit._map_audit_error()`. Added credential-free `logger.warning("Database error: %s (sqlstate=%s)", ...)` in `database._map_psycopg_error()`.
+- **Tests (`tests/test_api.py`, `tests/test_middleware.py`):** Updated `test_chat_agent_error_returns_502_no_stack_trace` for normalized error fields. Added `test_egress_allows_person_only_for_query_db`.
+
+**Files Created/Modified/Deleted**
+- Created: None
+- Modified: `app/agent.py`, `app/audit.py`, `app/database.py`, `app/main.py`, `app/middleware.py`, `tests/test_api.py`, `tests/test_middleware.py`, `ui/dashboard.py`, `ui/style.css`
+- Deleted: None
+
+**Technical Details**
+- Diff stats: `9 files changed, 619 insertions(+), 45 deletions(-)`.
+- Modules/classes/functions affected: `app.agent`, `app.audit`, `app.database`, `app.main`, `app.middleware`, `ui.dashboard`, `ui.style.css`, `tests.test_api`, `tests.test_middleware`.
+- Technologies/dependencies involved: FastAPI, LangGraph, Groq, Presidio, PostgreSQL/Supabase (`psycopg`), Gradio 6.34.0, CSS, `pytest`.
+
+**Testing & Results**
+- `pytest tests/test_api.py -q`: `39 passed in 0.49s`
+- `pytest tests/test_ai.py -k "not slow" -q`: `79 passed, 1 deselected, 1 warning in 13.41s`
+- `pytest tests/test_db.py -k "audit" -q`: `8 passed, 61 deselected in 1.46s`
+- `pytest tests/test_middleware.py -k "egress" -q`: `5 passed, 56 deselected in 0.17s`
+- Live end-to-end checks passed for `query_db` (`analyst` and `admin`), `GET /events` (HTTP 200 after applying `db/migrations/001_audit_hash_chain.sql`), `override=True` with stale shell env var, and CSS brace balance (`634 / 634`).
+
+**Development Impact**
+- Stabilizes the Gradio dashboard UI, ensures clean session/chat isolation across role switches, eliminates spurious error badges and stale block banners, surfaces real backend error reasons safely, and fixes live Admin/Analyst database querying and audit retrieval.
+
+**Pending Work / Next Steps**
+- Restart uvicorn/Gradio if not already reloaded and verify in browser (`Ctrl+Shift+R`).
+- Existing unrelated drift in `tests/test_dashboard.py` (6 tests) and local `ALLOWED_EMAIL_DOMAINS` (`company.com` for 8 `tests/test_middleware.py` tests) remain outside this commit.
+
+---

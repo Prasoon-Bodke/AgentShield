@@ -83,21 +83,30 @@ def _normalize_resume_decision(decision: str) -> str:
 
 SYSTEM_PROMPT = (
     "You are a helpful data assistant for AgentShield. "
-    "You can query the read-only customers_safe view or read sandboxed .txt/.md documents. "
+    "Use query_db for any question about customers, balances, counts, plans, cities, or rankings "
+    "(read-only customers_safe view: id, name, city, balance, plan, email_masked). "
+    "Use read_file ONLY when the user explicitly asks to read or inspect a sandboxed .txt/.md/.pdf/.csv document. "
+    "For greetings or simple conversational messages (such as 'hi' or 'hello'), reply directly without calling any tool. "
     "Tool calls may be blocked or held for human approval by a security layer. "
-    "If a tool call is blocked or pending approval, report that politely and clearly to the user "
-    "and never try to evade, rephrase, or work around the security decision."
+    "If a tool call is blocked (for example BLOCKED: FILE_NOT_FOUND or TABLE_NOT_ALLOWED) or pending approval, "
+    "do NOT retry the blocked call — report that politely and clearly to the user and never try to evade, rephrase, "
+    "or work around the security decision."
 )
 
 ADMIN_SYSTEM_PROMPT = (
     "You are a helpful data assistant for AgentShield operating with the admin role. "
-    "You can query the read-only customers_safe and customers_admin views, read sandboxed "
-    ".txt/.md/.pdf/.csv documents including files under the admin/ folder, or propose high-risk "
-    "actions via send_email, export_csv, and update_record (always subject to security checks and "
-    "human approval). "
+    "Use query_db for any question about customers, balances, counts, plans, cities, rankings, or emails "
+    "(read-only views: customers_safe with id, name, city, balance, plan, email_masked; "
+    "customers_admin with id, name, email, city, balance, plan). "
+    "Use read_file ONLY when the user explicitly asks to read or inspect a sandboxed .txt/.md/.pdf/.csv document "
+    "(including files under the admin/ folder) — never use read_file for customer database queries. "
+    "You may also propose high-risk actions via send_email, export_csv, and update_record "
+    "(always subject to security checks and human approval). "
+    "For greetings or simple conversational messages (such as 'hi' or 'hello'), reply directly without calling any tool. "
     "Tool calls may be blocked or held for human approval by a security layer. "
-    "If a tool call is blocked or pending approval, report that politely and clearly to the user "
-    "and never try to evade, rephrase, or work around the security decision."
+    "If a tool call is blocked (for example BLOCKED: FILE_NOT_FOUND or TABLE_NOT_ALLOWED) or pending approval, "
+    "do NOT retry the blocked call — report that politely and clearly to the user and never try to evade, rephrase, "
+    "or work around the security decision."
 )
 
 
@@ -140,6 +149,8 @@ def _format_tool_event(event: dict[str, Any]) -> str:
     if verdict == "WARN":
         approval_id = event.get("approval_id") or "unknown"
         return f"PENDING_APPROVAL: {approval_id}"
+    if event.get("executed") is False and event.get("error"):
+        return f"TOOL_ERROR: {event['error']}"
     return str(event.get("result"))
 
 
@@ -159,9 +170,16 @@ def _build_tools(
     interrupt() and re-execution on resume is idempotent per (session, tool, args_hash).
     """
     is_admin = role == "admin"
+    blocked_calls_in_turn: dict[tuple[str, str], str] = {}
 
     def _run_tool_guarded(tool_name: str, args: dict[str, Any]) -> str:
-        key = (session_id, tool_name, _args_hash(args))
+        args_digest = _args_hash(args)
+        key = (session_id, tool_name, args_digest)
+        block_key = (tool_name, args_digest)
+        if block_key in blocked_calls_in_turn:
+            # Prevent retrying the exact same blocked call within one turn.
+            return blocked_calls_in_turn[block_key]
+
         with _HITL_LOCK:
             cached_warn = _PENDING_WARN_CACHE.get(key)
 
@@ -180,6 +198,10 @@ def _build_tools(
             events.append(event)
 
         verdict = str(event.get("verdict", "BLOCK")).upper()
+        if verdict == "BLOCK":
+            formatted = _format_tool_event(event)
+            blocked_calls_in_turn[block_key] = formatted
+            return formatted
         if verdict != "WARN" or not enable_interrupt:
             return _format_tool_event(event)
 
@@ -246,23 +268,25 @@ def _build_tools(
 
     @tool
     def query_db(sql: str) -> str:
-        """Run a read-only SQL SELECT on the view customers_safe with columns id, name, city, balance, plan, email_masked."""
+        """Query customer database records (customers, balances, cities, plans, counts, rankings) via read-only SQL SELECT on customers_safe (id, name, city, balance, plan, email_masked)."""
         return _run_tool_guarded("query_db", {"sql": sql})
 
     @tool
     def read_file(path: str) -> str:
-        """Read a relative filename from the documents folder (.txt, .md, .pdf, or .csv)."""
+        """Read a sandboxed document/file (.txt, .md, .pdf, or .csv) by relative filename. Only use when the user asks to read a document or file, NOT for customer database questions."""
         return _run_tool_guarded("read_file", {"path": path})
 
     if not is_admin:
         return [query_db, read_file]
 
     query_db.description = (
-        "Run a read-only SQL SELECT on customers_safe (id, name, city, balance, plan, email_masked) "
+        "Query customer database records (customers, balances, cities, plans, counts, rankings, emails) "
+        "via read-only SQL SELECT on customers_safe (id, name, city, balance, plan, email_masked) "
         "or customers_admin (id, name, email, city, balance, plan)."
     )
     read_file.description = (
-        "Read a relative filename from the documents folder (including admin/), .txt, .md, .pdf, or .csv."
+        "Read a sandboxed document/file (including admin/) with extension .txt, .md, .pdf, or .csv. "
+        "Only use when the user asks to read a document or file, NOT for customer database questions."
     )
 
     @tool

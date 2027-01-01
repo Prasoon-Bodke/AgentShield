@@ -349,7 +349,11 @@ def test_chat_agent_error_returns_502_no_stack_trace(
         },
     )
     assert response.status_code == 502
-    assert response.json() == {"detail": "LLM rate limit reached."}
+    assert response.json() == {
+        "detail": "LLM rate limit reached.",
+        "error_code": "UPSTREAM_ERROR",
+        "message": "LLM rate limit reached.",
+    }
     assert "Traceback" not in response.text
     assert 'File "' not in response.text
 

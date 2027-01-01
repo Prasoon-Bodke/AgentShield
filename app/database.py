@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import re
@@ -9,6 +10,8 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
+
+logger = logging.getLogger(__name__)
 
 try:
     import psycopg
@@ -198,6 +201,12 @@ def _normalize_row(row: dict[str, Any]) -> dict[str, Any]:
 
 def _map_psycopg_error(exc: Exception) -> DatabaseError:
     """Map database driver exceptions to safe DatabaseError messages without leaking secrets."""
+    sqlstate = getattr(exc, "sqlstate", None)
+    logger.warning(
+        "Database error: %s (sqlstate=%s)",
+        type(exc).__name__,
+        sqlstate or "none",
+    )
     errors = getattr(psycopg, "errors", None)
     if errors is not None:
         if isinstance(exc, getattr(errors, "QueryCanceled", ())):

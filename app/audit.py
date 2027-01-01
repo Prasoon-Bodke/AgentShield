@@ -323,6 +323,11 @@ def _row_to_event(row: dict[str, Any]) -> dict[str, Any]:
 
 def _map_audit_error(exc: Exception, operation: str) -> AuditError:
     """Map driver errors to safe AuditError messages without leaking credentials."""
+    sqlstate = getattr(exc, "sqlstate", None)
+    if sqlstate == "42703":
+        return AuditError(
+            f"Audit database schema is out of date during {operation}. Apply database migrations."
+        )
     if psycopg is not None and isinstance(exc, getattr(psycopg, "OperationalError", ())):
         return AuditError(f"Could not connect to audit database during {operation}.")
     if psycopg is not None and isinstance(exc, getattr(psycopg, "Error", ())):

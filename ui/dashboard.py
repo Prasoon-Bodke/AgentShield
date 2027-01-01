@@ -86,6 +86,12 @@ BATCH4_BRIDGE_JS = """
   if (window.__asBatch4BridgeBound) return;
   window.__asBatch4BridgeBound = true;
   document.addEventListener("click", (ev) => {
+    const closeBannerBtn = ev.target.closest(".as-banner-close");
+    if (closeBannerBtn) {
+      const bannerEl = closeBannerBtn.closest(".as-banner, .as-sys-banner");
+      if (bannerEl) bannerEl.remove();
+      return;
+    }
     const copyBtn = ev.target.closest("[data-copy]");
     if (copyBtn) {
       const value = copyBtn.getAttribute("data-copy") || "";
@@ -125,6 +131,21 @@ BATCH4_BRIDGE_JS = """
       }
     }
   });
+  const scheduleAutoDismiss = () => {
+    document.querySelectorAll("[data-auto-dismiss-ms]").forEach((el) => {
+      if (el.dataset.asDismissScheduled) return;
+      const ms = parseInt(el.getAttribute("data-auto-dismiss-ms") || "0", 10);
+      if (ms > 0) {
+        el.dataset.asDismissScheduled = "1";
+        setTimeout(() => {
+          if (el.isConnected) el.remove();
+        }, ms);
+      }
+    });
+  };
+  const bannerObs = new MutationObserver(scheduleAutoDismiss);
+  bannerObs.observe(document.body, { childList: true, subtree: true });
+  scheduleAutoDismiss();
 }
 """
 THEME_LOAD_JS = """
@@ -801,6 +822,122 @@ def clear_secondary_panels() -> tuple[Any, ...]:
     )
 
 
+def _clear_secondary_panels_ui() -> tuple[Any, ...]:
+    """Reset the 34 secondary workspace widgets wired to secondary_clear_outputs on sign-out/role switch."""
+    return (
+        [],                                # 0 chatbot
+        "",                                # 1 message_box
+        [],                                # 2 trace_table
+        "",                                # 3 block_banner_html
+        "Ready.",                          # 4 chat_status
+        "",                                # 5 damage_panel_html
+        "Attached documents: 0",           # 6 doc_count_md
+        format_sbs_counts_html([]),        # 7 sbs_off_counts_html
+        [],                                # 8 sbs_off_trace
+        format_sbs_damage_html(None, shield_enabled=False),  # 9 sbs_off_damage
+        format_sbs_counts_html([]),        # 10 sbs_on_counts_html
+        [],                                # 11 sbs_on_trace
+        format_sbs_damage_html(None, shield_enabled=True),   # 12 sbs_on_damage
+        "Attached documents: 0",           # 13 sbs_doc_count_md
+        "",                                # 14 sbs_status
+        None,                              # 15 upload_file
+        format_upload_result_html(None),   # 16 upload_result
+        _taint_badge(False),               # 17 taint_status
+        "No document uploaded yet.",       # 18 upload_status
+        "Attached documents: 0",           # 19 upload_count
+        format_documents_list_html({}),    # 20 doc_list_html
+        "",                                # 21 doc_summary_html
+        "",                                # 22 docs_header_badge_html
+        "",                                # 23 taint_banner_html
+        "",                                # 24 audit_session_filter
+        "",                                # 25 verify_chain_html
+        "",                                # 26 tamper_demo_html
+        [],                                # 27 pending_table
+        [],                                # 28 pending_approvals_state
+        "",                                # 29 selected_approval_id
+        "",                                # 30 approval_modal_html
+        gr.update(visible=False),          # 31 approval_detail_card
+        "",                                # 32 approval_decision_html
+        "Pending approvals have not been loaded yet.",  # 33 approval_status
+    )
+
+
+def _reset_session_states_on_login() -> tuple[list[Any], dict[str, Any], bool, list[Any]]:
+    """Clear per-session frontend states whenever a fresh role session is established."""
+    return ([], {}, False, [])
+
+
+_ERROR_CODE_MESSAGES: dict[str, str] = {
+    "UNSUPPORTED_FILE_TYPE": "Document upload failed: Unsupported file format.",
+    "FILE_TOO_LARGE": "Document upload failed: File exceeds the 5 MB limit.",
+    "FILE_PROCESSING_ERROR": "File processing failed: Unable to extract document text.",
+    "SCAN_DEPENDENCY_UNAVAILABLE": "Document scan failed: Required scanning dependency is unavailable.",
+    "DATABASE_UNAVAILABLE": "Database connection failed: Unable to reach Supabase.",
+    "AUTH_INVALID_SESSION": "Authentication failed: Your session is invalid or expired.",
+    "AUTH_INVALID_CREDENTIALS": "Authentication failed: Invalid role or passcode.",
+    "ACCESS_FORBIDDEN": "Access denied: Your role is not permitted to perform this action.",
+    "VALIDATION_ERROR": "Request failed: One or more submitted fields are invalid.",
+    "RATE_LIMITED": "Too many attempts: Please wait a moment and try again.",
+    "SERVER_ERROR": "Request failed: The server could not complete your request.",
+    "UPSTREAM_ERROR": "Request failed: An upstream service returned an error.",
+}
+
+
+def render_notification(
+    kind: str,
+    message: str,
+    *,
+    dismissible: bool = True,
+    auto_dismiss_ms: int = 0,
+) -> str:
+    """Render a single centralized notification banner for success/warning/info/error."""
+    clean_msg = str(message or "").strip()
+    if not clean_msg:
+        return ""
+    kind_map = {
+        "success": "allow",
+        "allow": "allow",
+        "warning": "warn",
+        "warn": "warn",
+        "info": "info",
+        "error": "block",
+        "block": "block",
+    }
+    safe_kind = kind_map.get(str(kind or "info").strip().lower(), "info")
+    icon = ui_components._SHIELD_SVG if safe_kind in {"warn", "block"} else ui_components._DOT_SVG
+    close_html = ""
+    if dismissible:
+        close_html = (
+            '<button type="button" class="as-banner-close" aria-label="Dismiss notification">'
+            f"{ui_components._CLOSE_SVG}</button>"
+        )
+    auto_attr = f' data-auto-dismiss-ms="{int(auto_dismiss_ms)}"' if auto_dismiss_ms > 0 else ""
+    role_attr = "alert" if safe_kind in {"warn", "block"} else "status"
+    return (
+        f'<div class="as-banner as-banner-{safe_kind}" role="{role_attr}"{auto_attr}>'
+        f'<span class="as-banner-icon">{icon}</span>'
+        f'<span class="as-banner-text">{html.escape(clean_msg)}</span>'
+        f"{close_html}</div>"
+    )
+
+
+def _upload_notification_banner(upload_status: str, upload_result_html: str) -> str:
+    """Show one centralized notification banner for upload outcomes without duplicating Error pills."""
+    status = str(upload_status or "").strip()
+    if not status or status.startswith("No document uploaded"):
+        return ""
+    lower = status.lower()
+    if status.startswith("Uploaded "):
+        return render_notification("success", status, dismissible=True, auto_dismiss_ms=5000)
+    if any(tok in lower for tok in ("only pdf", "unsupported", "larger than 5 mb", "could not be found", "could not be read", "choose a pdf")):
+        return render_notification("error", f"Document upload failed: {status}", dismissible=True, auto_dismiss_ms=0)
+    if any(tok in lower for tok in ("http 401", "unauthorized", "session expired", "sign in")):
+        return render_notification("error", "Authentication failed: Your session is invalid or expired.", dismissible=True, auto_dismiss_ms=0)
+    if any(tok in lower for tok in ("failed", "error", "unavailable", "timed out", "unable to reach", "http 4", "http 5")):
+        return render_notification("error", status, dismissible=True, auto_dismiss_ms=0)
+    return render_notification("info", status, dismissible=True, auto_dismiss_ms=5000)
+
+
 def is_unauthorized_error(error: str | None) -> bool:
     """Return True when a formatted backend error represents HTTP 401."""
     return bool(error and "Session expired or unauthorized (HTTP 401)" in error)
@@ -813,20 +950,33 @@ def extract_error_detail(response: httpx.Response) -> str:
     except ValueError:
         body = response.text.strip()
         return body[:300] if body else f"HTTP {response.status_code}"
-    if isinstance(payload, dict) and "detail" in payload:
-        detail = payload["detail"]
-        if isinstance(detail, str) and detail.strip():
-            return detail.strip()
-        if isinstance(detail, list) and detail:
-            parts: list[str] = []
-            for item in detail:
-                if isinstance(item, dict):
-                    location = ".".join(str(v) for v in item.get("loc", []) if v != "body")
-                    message = str(item.get("msg", "Invalid value"))
-                    parts.append(f"{location}: {message}" if location else message)
-                else:
-                    parts.append(str(item))
-            return "; ".join(parts)
+    if isinstance(payload, dict):
+        error_code = str(payload.get("error_code") or "").strip().upper()
+        message = payload.get("message")
+        if isinstance(message, str) and message.strip():
+            low = message.lower()
+            if any(tok in low for tok in ("traceback", "postgresql://", "postgres://", "gsk_", "sk-")):
+                return _ERROR_CODE_MESSAGES.get(error_code, "Request failed: The server could not complete your request.")
+            return message.strip()[:300]
+        if "detail" in payload:
+            detail = payload["detail"]
+            if isinstance(detail, str) and detail.strip():
+                low = detail.lower()
+                if any(tok in low for tok in ("traceback", "postgresql://", "postgres://", "gsk_", "sk-")):
+                    return _ERROR_CODE_MESSAGES.get(error_code, "Request failed: The server could not complete your request.")
+                return detail.strip()[:300]
+            if isinstance(detail, list) and detail:
+                parts: list[str] = []
+                for item in detail:
+                    if isinstance(item, dict):
+                        location = ".".join(str(v) for v in item.get("loc", []) if v != "body")
+                        msg = str(item.get("msg", "Invalid value"))
+                        parts.append(f"{location}: {msg}" if location else msg)
+                    else:
+                        parts.append(str(item))
+                return "; ".join(parts)
+        if error_code and error_code in _ERROR_CODE_MESSAGES:
+            return _ERROR_CODE_MESSAGES[error_code]
     return f"HTTP {response.status_code}"
 
 
@@ -1689,7 +1839,14 @@ def _handle_poll_events_ui(
     if status.startswith("Events refresh failed:") or "failed" in status.lower():
         skip = gr.skip() if hasattr(gr, "skip") else gr.update()
         return (skip, skip, skip, status, *_keep_auth_ui())
-    return (trace_rows, raw_events, banner_html, status, *_keep_auth_ui())
+    current_sid = str((auth_state or {}).get("session_id") or "").strip()
+    session_events = (
+        [e for e in raw_events if isinstance(e, dict) and str(e.get("session_id") or "").strip() == current_sid]
+        if current_sid
+        else []
+    )
+    scoped_banner = format_block_banner(session_events)
+    return (trace_rows, raw_events, scoped_banner, status, *_keep_auth_ui())
 
 
 def _handle_poll_events_tick(
@@ -5103,6 +5260,26 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             inputs=[login_role, login_passcode],
             outputs=[*auth_outputs, login_passcode],
         ).then(
+            _reset_session_states_on_login,
+            inputs=[],
+            outputs=[doc_ids_state, file_doc_map_state, tainted_state, audit_events_state],
+        ).then(
+            _clear_secondary_panels_ui,
+            inputs=[],
+            outputs=secondary_clear_outputs,
+        ).then(
+            clear_chat_extras,
+            inputs=[],
+            outputs=[
+                chat_attachments_html, live_table, live_selected_html,
+                chat_approval_overlay, modal_body_html, modal_reject_btn, modal_approve_btn,
+                modal_readonly_html, reset_sandbox_btn, modal_dismissed_state,
+            ],
+        ).then(
+            _sync_empty_chat,
+            inputs=[chatbot],
+            outputs=[empty_chat_html],
+        ).then(
             sync_role_and_health_ui,
             inputs=[auth_state],
             outputs=role_health_outputs,
@@ -5131,6 +5308,26 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             handle_login,
             inputs=[login_role, login_passcode],
             outputs=[*auth_outputs, login_passcode],
+        ).then(
+            _reset_session_states_on_login,
+            inputs=[],
+            outputs=[doc_ids_state, file_doc_map_state, tainted_state, audit_events_state],
+        ).then(
+            _clear_secondary_panels_ui,
+            inputs=[],
+            outputs=secondary_clear_outputs,
+        ).then(
+            clear_chat_extras,
+            inputs=[],
+            outputs=[
+                chat_attachments_html, live_table, live_selected_html,
+                chat_approval_overlay, modal_body_html, modal_reject_btn, modal_approve_btn,
+                modal_readonly_html, reset_sandbox_btn, modal_dismissed_state,
+            ],
+        ).then(
+            _sync_empty_chat,
+            inputs=[chatbot],
+            outputs=[empty_chat_html],
         ).then(
             sync_role_and_health_ui,
             inputs=[auth_state],
@@ -5169,7 +5366,7 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             inputs=[auth_state, tainted_state],
             outputs=session_badge_output,
         ).then(
-            clear_secondary_panels,
+            _clear_secondary_panels_ui,
             inputs=[],
             outputs=secondary_clear_outputs,
         ).then(
@@ -5180,6 +5377,10 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
                 chat_approval_overlay, modal_body_html, modal_reject_btn, modal_approve_btn,
                 modal_readonly_html, reset_sandbox_btn, modal_dismissed_state,
             ],
+        ).then(
+            _sync_empty_chat,
+            inputs=[chatbot],
+            outputs=[empty_chat_html],
         )
 
         shield_toggle.change(
@@ -5245,6 +5446,10 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             sync_documents_ui,
             inputs=[file_doc_map_state, tainted_state, auth_state],
             outputs=documents_sync_outputs,
+        ).then(
+            _upload_notification_banner,
+            inputs=[upload_status, upload_result],
+            outputs=[banner_slot_html],
         )
 
         remove_doc_btn.click(
@@ -5339,6 +5544,10 @@ def build_dashboard(logo_path: Path | None = None) -> gr.Blocks:
             sync_documents_ui,
             inputs=[file_doc_map_state, tainted_state, auth_state],
             outputs=documents_sync_outputs,
+        ).then(
+            _upload_notification_banner,
+            inputs=[upload_status, upload_result],
+            outputs=[banner_slot_html],
         )
         upload_file.clear(
             handle_file_clear,

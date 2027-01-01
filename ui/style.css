@@ -580,6 +580,13 @@ gradio-app:has(#agentshield-app) {
   padding: var(--as-section) var(--as-gutter-xl) !important;
   margin: 0 !important;
   gap: 0 !important;
+  overflow: hidden !important;
+}
+
+#agentshield-login-page input[type="number"]::-webkit-inner-spin-button,
+#agentshield-login-page input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 #agentshield-login-page .as-login-bg-wrap {
@@ -608,6 +615,7 @@ gradio-app:has(#agentshield-app) {
   max-width: none !important;
   border: none !important;
   background: transparent !important;
+  overflow: hidden !important;
 }
 
 #agentshield-login-page .as-login-bg {
@@ -676,6 +684,7 @@ gradio-app:has(#agentshield-app) {
   padding: 0 !important;
   margin: 0 0 8px 0 !important;
   gap: 0 !important;
+  overflow: hidden !important;
 }
 
 #agentshield-login-card .as-login-head {
@@ -732,13 +741,71 @@ gradio-app:has(#agentshield-app) {
 
 #agentshield-login-card input,
 #agentshield-login-card select,
-#agentshield-login-card textarea,
-#agentshield-login-card .wrap-inner {
+#agentshield-login-card textarea {
   background: var(--as-bg) !important;
   color: var(--as-text) !important;
   border-color: var(--as-border) !important;
   border-radius: var(--as-radius) !important;
   font-family: var(--as-font) !important;
+  line-height: 1.4 !important;
+}
+
+#agentshield-login-card .wrap {
+  background: var(--as-bg) !important;
+  border: 1px solid var(--as-border) !important;
+  border-radius: var(--as-radius) !important;
+  min-height: 42px !important;
+  overflow: visible !important;
+  box-shadow: none !important;
+}
+
+#agentshield-login-card .wrap:focus-within {
+  border-color: var(--as-accent) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--as-accent) 35%, transparent) !important;
+}
+
+#agentshield-login-card .wrap-inner {
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  padding: 4px 12px !important;
+  min-height: 40px !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  overflow: visible !important;
+}
+
+#agentshield-login-card .secondary-wrap {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  overflow: visible !important;
+}
+
+#agentshield-login-card .wrap-inner input {
+  margin: 0 !important;
+  padding: 6px 4px !important;
+  height: auto !important;
+  min-height: 28px !important;
+  line-height: 1.4 !important;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  color: var(--as-text) !important;
+  overflow: visible !important;
+}
+
+#agentshield-login-card .options .item {
+  padding: 8px 12px !important;
+  line-height: 1.4 !important;
+  min-height: 36px !important;
+  align-items: center !important;
+  color: var(--as-text) !important;
 }
 
 #agentshield-login-card input::placeholder {
@@ -1382,10 +1449,44 @@ gradio-app:has(#agentshield-app) {
 
 #agentshield-app #agentshield-chatbot .message-wrap {
   margin: 0 !important;
+  width: 100%;
+  min-width: 0;
+}
+
+#agentshield-app #agentshield-chatbot .message-content {
+  padding: 0 !important;
+  min-height: 0 !important;
+  width: auto !important;
+  min-width: 0 !important;
+  display: block !important;
+}
+
+#agentshield-app #agentshield-chatbot .message-content .prose,
+#agentshield-app #agentshield-chatbot .message-content .md {
+  writing-mode: horizontal-tb !important;
+  white-space: normal !important;
+  word-break: normal !important;
+  overflow-wrap: break-word !important;
+  margin: 0 !important;
+  line-height: 1.5;
 }
 
 #agentshield-app #agentshield-chatbot .message-content p {
-  margin: 6px 0 !important;
+  writing-mode: horizontal-tb !important;
+  white-space: pre-wrap !important;
+  word-break: normal !important;
+  overflow-wrap: break-word !important;
+  margin: 0 !important;
+  line-height: 1.5;
+}
+
+#agentshield-app #agentshield-chatbot .message-content .table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+#agentshield-app #agentshield-chatbot .message-content p + p {
+  margin-top: 6px !important;
 }
 
 #agentshield-app #agentshield-chatbot .message-row .message.panel-full-width {
@@ -1394,7 +1495,10 @@ gradio-app:has(#agentshield-app) {
 }
 
 #agentshield-app #agentshield-chatbot .message-row {
+  display: flex;
+  width: 100%;
   max-width: 100%;
+  min-width: 0;
   margin: 0 !important;
 }
 
@@ -1403,7 +1507,12 @@ gradio-app:has(#agentshield-app) {
 }
 
 #agentshield-app #agentshield-chatbot .user-row .user.message {
-  max-width: 88%;
+  width: fit-content !important;
+  min-width: 48px;
+  max-width: min(88%, 680px);
+  flex: 0 1 auto;
+  writing-mode: horizontal-tb;
+  white-space: normal;
   background: color-mix(in srgb, var(--as-accent) 20%, var(--as-elevated)) !important;
   border: 1px solid color-mix(in srgb, var(--as-accent) 55%, transparent) !important;
   border-radius: 10px !important;
@@ -1416,7 +1525,11 @@ gradio-app:has(#agentshield-app) {
 }
 
 #agentshield-app #agentshield-chatbot .bot-row .bot.message {
+  width: fit-content !important;
   max-width: 92%;
+  flex: 0 1 auto;
+  writing-mode: horizontal-tb;
+  white-space: normal;
   background: var(--as-elevated) !important;
   border: 1px solid var(--as-border) !important;
   border-radius: 10px !important;
@@ -1660,22 +1773,47 @@ gradio-app:has(#agentshield-app) {
 
 /* Live activity */
 
+#agentshield-app #agentshield-live-head {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 8px 16px !important;
+}
+
 #agentshield-app .as-live-head-right {
-  align-items: center;
-  gap: 10px;
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 12px !important;
   width: auto !important;
-  flex: 0 0 auto;
+  min-width: 0 !important;
+  flex: 0 1 auto !important;
   background: transparent !important;
   border: none !important;
   padding: 0 !important;
   margin: 0 !important;
+  overflow: visible !important;
+}
+
+#agentshield-app .as-live-head-right > div {
+  flex: 0 0 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+  overflow: visible !important;
 }
 
 #agentshield-app .as-muted-note {
   color: var(--as-muted);
   font-family: var(--as-font);
   font-size: 12px;
+  line-height: 18px;
   white-space: nowrap;
+  flex: 0 0 auto;
+  display: inline-block;
 }
 
 #agentshield-app #agentshield-refresh-activity {
@@ -1688,8 +1826,30 @@ gradio-app:has(#agentshield-app) {
   font-weight: 600 !important;
   padding: 5px 12px !important;
   min-height: 28px;
+  flex: 0 0 auto !important;
   width: auto !important;
-  min-width: 0 !important;
+  min-width: max-content !important;
+  white-space: nowrap !important;
+}
+
+@media (max-width: 640px) {
+  #agentshield-app #agentshield-live-head-right {
+    flex-wrap: wrap !important;
+    justify-content: flex-start !important;
+    gap: 8px !important;
+  }
+
+  #agentshield-app .as-muted-note {
+    white-space: normal;
+  }
+}
+
+#agentshield-app #agentshield-live-note {
+  padding: 12px 24px 16px !important;
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
+  white-space: normal !important;
+  line-height: 1.45;
 }
 
 #agentshield-app #agentshield-live-table {
@@ -4445,6 +4605,12 @@ gradio-app:has(#agentshield-app) {
 #agentshield-app [role="tab"]:focus-visible {
   outline: 2px solid var(--as-accent) !important;
   outline-offset: 2px !important;
+}
+
+/* Focus ring for login Role dropdown is rendered on .wrap:focus-within instead of inner input */
+#agentshield-login-card .wrap-inner input:focus-visible {
+  outline: none !important;
+  outline-offset: 0 !important;
 }
 
 /* Responsive 1024px */

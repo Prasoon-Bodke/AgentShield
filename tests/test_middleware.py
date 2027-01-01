@@ -1001,6 +1001,44 @@ def test_egress_redaction_scrubs_output(monkeypatch: pytest.MonkeyPatch) -> None
     assert event["result"] == "note with [URL_REDACTED]"
 
 
+def test_egress_allows_person_only_for_query_db(monkeypatch: pytest.MonkeyPatch) -> None:
+    """query_db passes PERSON in allow_entities while read_file keeps PERSON redacted."""
+    _seed_ctx("egr-person-sess", "analyst", root_intent="show customers")
+    captured: dict[str, set[str]] = {}
+
+    def fake_scrub(text: str, canary: str, *, allowed_hosts: Any = (), allow_entities: Any = ()) -> Any:
+        key = "query_db" if "Priya Iyer" in text else "read_file"
+        captured[key] = set(allow_entities)
+        return SimpleNamespace(text=text, blocked=False, redactions=())
+
+    fake_egress = SimpleNamespace(scrub_output=fake_scrub)
+    monkeypatch.setattr(middleware, "egress_dlp", fake_egress)
+
+    mock_db = MagicMock(return_value=[{"name": "Priya Iyer", "email_masked": "p***@example.com"}])
+    mock_file = MagicMock(return_value="Contact Alice Smith for details")
+
+    with (
+        patch.dict(middleware.TOOLS, {"query_db": mock_db, "read_file": mock_file}),
+        patch.object(middleware.policies, "check_tool_call", return_value=_allow_decision()),
+        patch.object(middleware.audit, "log_event"),
+    ):
+        db_event = middleware.guarded_call(
+            "query_db", {"sql": "SELECT name, email_masked FROM customers_safe"}, "analyst", "egr-person-sess"
+        )
+        file_event = middleware.guarded_call(
+            "read_file", {"path": "notes.txt"}, "analyst", "egr-person-sess"
+        )
+
+    assert db_event["verdict"] == "ALLOW"
+    assert db_event["executed"] is True
+    assert "PERSON" in captured["query_db"]
+    assert "EMAIL_ADDRESS" not in captured["query_db"]
+
+    assert file_event["verdict"] == "ALLOW"
+    assert file_event["executed"] is True
+    assert "PERSON" not in captured["read_file"]
+
+
 def test_ablation_skipped_only_when_allow_ablation_true_and_sandbox(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

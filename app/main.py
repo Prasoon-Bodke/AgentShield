@@ -18,8 +18,10 @@ from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
-load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env")
+load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env", override=True)
 
 from app import (  # noqa: E402
     agent,
@@ -62,6 +64,113 @@ _login_lock = threading.Lock()
 _failed_logins: dict[str, list[float]] = {}
 
 app = FastAPI(title="AgentShield API")
+
+_SENSITIVE_DETAIL_TOKENS = (
+    "traceback",
+    "postgresql://",
+    "postgres://",
+    "gsk_",
+    "sk-",
+    "api_key",
+    "password",
+    "secret=",
+)
+
+
+def _derive_error_code(status_code: int, detail: str) -> str:
+    """Map an HTTP status and safe detail text to a stable machine-readable error code."""
+    low = detail.lower()
+    if status_code == 401:
+        if "passcode" in low:
+            return "AUTH_INVALID_CREDENTIALS"
+        return "AUTH_INVALID_SESSION"
+    if status_code == 403:
+        return "ACCESS_FORBIDDEN"
+    if status_code == 404:
+        return "NOT_FOUND"
+    if status_code == 409:
+        return "CONFLICT"
+    if status_code == 413:
+        return "FILE_TOO_LARGE"
+    if status_code == 415:
+        return "UNSUPPORTED_FILE_TYPE"
+    if status_code == 422:
+        return "VALIDATION_ERROR"
+    if status_code == 429:
+        return "RATE_LIMITED"
+    if status_code == 400 and "pdf" in low:
+        return "FILE_PROCESSING_ERROR"
+    if "supabase" in low or "database" in low or "connection" in low:
+        return "DATABASE_UNAVAILABLE"
+    if "scanner" in low or "onnx" in low or "dependency" in low:
+        return "SCAN_DEPENDENCY_UNAVAILABLE"
+    if status_code >= 500:
+        return "SERVER_ERROR" if status_code == 500 else "UPSTREAM_ERROR"
+    return "REQUEST_FAILED"
+
+
+def _sanitize_error_detail(status_code: int, raw_detail: Any) -> str:
+    """Return a concise user-safe error message without credentials, paths, or stack traces."""
+    text = str(raw_detail or "").strip()
+    low = text.lower()
+    if not text or any(tok in low for tok in _SENSITIVE_DETAIL_TOKENS):
+        if status_code == 401:
+            return "Authentication failed: Your session is invalid or expired."
+        if status_code == 403:
+            return "Access forbidden: You do not have permission for this action."
+        if status_code >= 500:
+            return "Request failed: The server could not complete your request."
+        return "Request failed: Invalid request."
+    return text[:300]
+
+
+def _normalized_error_response(
+    status_code: int,
+    detail: Any,
+    *,
+    error_code: str | None = None,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
+    """Build a consistent JSON error payload containing detail, error_code, and message."""
+    safe_msg = _sanitize_error_detail(status_code, detail)
+    code = error_code or _derive_error_code(status_code, safe_msg)
+    return JSONResponse(
+        status_code=status_code,
+        content={"detail": safe_msg, "error_code": code, "message": safe_msg},
+        headers=headers,
+    )
+
+
+@app.exception_handler(HTTPException)
+async def _http_exception_handler(_request: Request, exc: HTTPException) -> JSONResponse:
+    """Normalize HTTPException responses into a consistent error structure."""
+    headers = dict(exc.headers) if isinstance(exc.headers, dict) else None
+    return _normalized_error_response(exc.status_code, exc.detail, headers=headers)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_exception_handler(
+    _request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    """Log validation errors and return a concise user-facing 422 response."""
+    logger.warning("Request validation error: %s", exc.errors())
+    return _normalized_error_response(
+        422,
+        "Request failed: One or more submitted fields are invalid.",
+        error_code="VALIDATION_ERROR",
+    )
+
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Log unexpected server errors internally and return a safe generic 500 response."""
+    logger.exception("Unhandled error on %s %s: %s", request.method, request.url.path, type(exc).__name__)
+    return _normalized_error_response(
+        500,
+        "Request failed: The server could not complete your request.",
+        error_code="SERVER_ERROR",
+    )
 
 
 def _is_env_true(name: str) -> bool:

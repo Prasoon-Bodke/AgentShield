@@ -365,6 +365,8 @@ def _evaluate_judge(
 def _scrub_tool_result(
     result: Any,
     ctx: Any,
+    *,
+    tool_name: str = "",
 ) -> tuple[bool, Any, str, str]:
     """Scrub tool output via egress_dlp.scrub_output (with canary fallback if unmerged).
 
@@ -377,6 +379,9 @@ def _scrub_tool_result(
         root_intent = str(getattr(ctx, "root_intent", "") or "") if ctx is not None else ""
         allowed_hosts = policies._get_allowed_email_domains()
         allow_entities = set(policies._extract_entities_from_text(root_intent))
+        if tool_name == "query_db":
+            # Allow authorized customer names from query_db while preserving email/other PII redaction.
+            allow_entities.add("PERSON")
         is_str = isinstance(result, str)
         serialized = result if is_str else json.dumps(result, ensure_ascii=False, default=str)
 
@@ -391,13 +396,18 @@ def _scrub_tool_result(
                 return True, None, "CANARY_IN_OUTPUT", "BLOCKED"
             redactions = getattr(scrub_res, "redactions", None)
             if redactions:
+                has_url = any(
+                    "url" in str(r).lower() or "http://" in str(r).lower() or "https://" in str(r).lower()
+                    for r in redactions
+                )
+                egress_reason = "EGRESS_URL_STRIPPED" if has_url else "EGRESS_REDACTED"
                 scrubbed_text = str(getattr(scrub_res, "text", serialized))
                 if is_str:
-                    return False, scrubbed_text, "EGRESS_URL_STRIPPED", "REDACTED"
+                    return False, scrubbed_text, egress_reason, "REDACTED"
                 try:
-                    return False, json.loads(scrubbed_text), "EGRESS_URL_STRIPPED", "REDACTED"
+                    return False, json.loads(scrubbed_text), egress_reason, "REDACTED"
                 except ValueError:
-                    return False, scrubbed_text, "EGRESS_URL_STRIPPED", "REDACTED"
+                    return False, scrubbed_text, egress_reason, "REDACTED"
             return False, result, "", "OK"
 
         # Fallback canary check when Member 1's egress_dlp module is not yet merged.
@@ -629,7 +639,7 @@ def guarded_call(
             if executed and result is not None and cfg.egress_dlp:
                 t_egr = time.perf_counter()
                 blocked_egress, scrubbed_result, egress_reason, egress_status = _scrub_tool_result(
-                    result, ctx
+                    result, ctx, tool_name=tool_name
                 )
                 _add_stage_latency(stage_latencies, "EGRESS", t_egr)
                 if blocked_egress:
@@ -792,7 +802,7 @@ def execute_approved(approval_id: str, decided_by: str) -> dict:
     if executed and result is not None:
         t_egr = time.perf_counter()
         blocked_egress, scrubbed_result, egress_reason, egress_status = _scrub_tool_result(
-            result, ctx
+            result, ctx, tool_name=tool_name
         )
         _add_stage_latency(stage_latencies, "EGRESS", t_egr)
         if blocked_egress:

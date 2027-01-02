@@ -2096,21 +2096,36 @@ def format_upload_result_html(data: dict[str, Any] | None, fallback_name: str = 
         quarantined = True
     score = _scan_score(data)
     flags = _scan_flags(data)
-    chip = (
-        '<span class="as-scan-chip as-chip-quarantined">QUARANTINED</span>'
-        if quarantined
-        else '<span class="as-scan-chip as-chip-clean">CLEAN</span>'
-    )
-    bar_kind = "block" if quarantined else "allow"
-    hidden_found = bool(flags)
-    white_found = "WHITE_TEXT" in flags
+    scanner_error = "SCANNER_ERROR" in flags
+    hidden_check_unavailable = "HIDDEN_TEXT_CHECK_UNAVAILABLE" in flags
+    attack_flags = [
+        f for f in flags if f not in {"SCANNER_ERROR", "HIDDEN_TEXT_CHECK_UNAVAILABLE", "INJECTION_QUARANTINED"}
+    ]
+    if scanner_error:
+        chip = '<span class="as-scan-chip as-chip-quarantined">SCANNER ERROR</span>'
+        bar_kind = "block"
+    elif quarantined:
+        chip = '<span class="as-scan-chip as-chip-quarantined">QUARANTINED</span>'
+        bar_kind = "block"
+    elif label == "SUSPICIOUS":
+        chip = '<span class="as-scan-chip as-chip-quarantined">SUSPICIOUS</span>'
+        bar_kind = "warn"
+    else:
+        chip = '<span class="as-scan-chip as-chip-clean">CLEAN</span>'
+        bar_kind = "allow"
+    hidden_found = bool(attack_flags)
+    white_found = any("WHITE_TEXT" in flag for flag in attack_flags)
     invisible_found = any(
-        token in flag for flag in flags for token in ("INVISIBLE", "ZERO_WIDTH", "TINY_FONT")
+        token in flag for flag in attack_flags for token in ("INVISIBLE", "ZERO_WIDTH", "TINY_FONT")
     )
-    if white_found:
+    if scanner_error:
+        hidden_label = "Hidden text: scanner error (check failed)"
+    elif white_found:
         hidden_label = "Hidden text: white text found"
     elif hidden_found:
         hidden_label = "Hidden text: suspicious text found"
+    elif hidden_check_unavailable:
+        hidden_label = "Hidden text: visual check unavailable (pdfplumber missing)"
     else:
         hidden_label = "Hidden text: none found"
     invisible_label = "Invisible characters: found" if invisible_found else "Invisible characters: none"
@@ -2454,7 +2469,18 @@ def fetch_pending_approvals(
             data = data["approvals"]
         if not isinstance(data, list):
             return [], "Backend returned an unexpected response format for /approvals."
-        return [item for item in data if isinstance(item, dict)], None
+        deduped: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            item_id = str(item.get("approval_id") or item.get("id") or "").strip()
+            if item_id and item_id in seen_ids:
+                continue
+            if item_id:
+                seen_ids.add(item_id)
+            deduped.append(item)
+        return deduped, None
     except httpx.RequestError as exc:
         return [], _request_error_message(exc, base_url, "/approvals")
     except ValueError:

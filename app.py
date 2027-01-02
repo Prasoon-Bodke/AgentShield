@@ -63,7 +63,7 @@ def _default_model_cache_dir() -> Path:
 def configure_runtime_env(port: int = DEFAULT_PORT) -> str:
     """Configure local single-process API_URL and model cache defaults."""
     api_url = f"http://127.0.0.1:{port}{DEFAULT_API_MOUNT}"
-    os.environ.setdefault("API_URL", api_url)
+    os.environ["API_URL"] = api_url
     os.environ.setdefault("ONNX_MODEL_DIR", str(_default_model_cache_dir() / "deberta_onnx"))
     return os.environ["API_URL"]
 

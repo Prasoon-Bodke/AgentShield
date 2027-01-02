@@ -435,7 +435,7 @@ def _raise_approval_value_error(exc: ValueError) -> None:
     lowered = message.lower()
     if "not found" in lowered:
         raise HTTPException(status_code=404, detail=message) from None
-    if "not pending" in lowered or "already" in lowered or "status=" in lowered:
+    if "not pending" in lowered or "already" in lowered or "expired" in lowered or "status=" in lowered:
         raise HTTPException(status_code=409, detail=message) from None
     raise HTTPException(status_code=400, detail=message) from None
 
@@ -762,10 +762,9 @@ def list_approvals(
     status: str = "PENDING",
     auth: dict[str, Any] = Depends(_require_auth),
 ) -> list[dict]:
-    """Return approvals filtered by status."""
-    _ = auth
+    """Return approvals filtered by status (admins see all; analysts see only their own session)."""
     try:
-        return approvals.list_approvals(status=status)
+        items = approvals.list_approvals(status=status)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except approvals.ApprovalError as exc:
@@ -773,6 +772,11 @@ def list_approvals(
             status_code=502,
             detail=str(exc) or "Approval storage error.",
         ) from None
+    caller_role = str(auth.get("role", "")).strip().lower()
+    if caller_role == "admin":
+        return items
+    caller_session = str(auth.get("session_id", "")).strip()
+    return [item for item in items if str(item.get("session_id", "")).strip() == caller_session]
 
 
 @app.post("/approvals/{approval_id}/decision", response_model=ApprovalDecisionResponse)
@@ -781,8 +785,13 @@ def decide_approval(
     payload: ApprovalDecisionRequest,
     auth: dict[str, Any] = Depends(_require_auth),
 ) -> ApprovalDecisionResponse:
-    """Record approval decision, resume agent (falling back to execute_approved), and return answer + events."""
-    _ = auth
+    """Record approval decision (admin-only), resume agent (falling back to execute_approved), and return answer + events."""
+    caller_role = str(auth.get("role", "")).strip().lower()
+    if caller_role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Admin role required to approve or reject requests.",
+        )
     start = time.perf_counter()
     try:
         approval = approvals.decide(approval_id, payload.decision, payload.decided_by)

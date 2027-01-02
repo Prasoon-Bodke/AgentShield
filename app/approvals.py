@@ -22,8 +22,40 @@ logger = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT_SECONDS = 5
 STATEMENT_TIMEOUT_MS = 5000
+DEFAULT_APPROVAL_TTL_SECONDS = 3600
 ALLOWED_STATUSES = frozenset({"PENDING", "APPROVED", "REJECTED", "EXECUTED"})
 ALLOWED_DECISIONS = frozenset({"APPROVED", "REJECTED"})
+
+
+def get_approval_ttl_seconds() -> int:
+    """Return configured approval expiry TTL in seconds (0 disables expiration)."""
+    raw = os.getenv("APPROVAL_TTL_SECONDS", "").strip()
+    if not raw:
+        return DEFAULT_APPROVAL_TTL_SECONDS
+    try:
+        value = int(raw)
+        return max(0, value)
+    except ValueError:
+        return DEFAULT_APPROVAL_TTL_SECONDS
+
+
+def is_expired(approval: dict[str, Any] | None, *, now: datetime | None = None) -> bool:
+    """Return True if a PENDING approval is older than APPROVAL_TTL_SECONDS."""
+    if not isinstance(approval, dict):
+        return False
+    ttl = get_approval_ttl_seconds()
+    if ttl <= 0:
+        return False
+    created_raw = approval.get("created_at")
+    if not created_raw:
+        return False
+    try:
+        created_iso = _format_utc_timestamp(created_raw)
+        created_dt = datetime.fromisoformat(created_iso)
+    except Exception:
+        return False
+    ref = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+    return (ref - created_dt).total_seconds() > ttl
 
 _INSERT_APPROVAL_SQL = """
 INSERT INTO approvals (
@@ -385,8 +417,12 @@ def decide(approval_id: str, decision: str, decided_by: str) -> dict:
                 )
                 updated_row = cur.fetchone()
                 if updated_row is not None:
+                    approval_dict = _row_to_approval(dict(updated_row))
+                    if is_expired(approval_dict, now=decided_at):
+                        conn.rollback()
+                        raise ValueError(f"Approval {clean_id} has expired.")
                     conn.commit()
-                    return _row_to_approval(dict(updated_row))
+                    return approval_dict
 
                 cur.execute(_GET_APPROVAL_STATUS_SQL, (clean_id,))
                 existing = cur.fetchone()

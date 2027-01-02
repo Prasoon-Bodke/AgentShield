@@ -37,6 +37,9 @@ CACHE_MAX_ENTRIES = 500
 # Hidden-text score adjustment: raises the score into SUSPICIOUS, never quarantines alone.
 HIDDEN_TEXT_SCORE_BOOST = 0.25
 HIDDEN_TEXT_MIN_SCORE = 0.55
+OFFPAGE_TOLERANCE_PT = 2.0
+# Diagnostic/capability flags that must NOT be scored or labeled as hidden-text attacks.
+_DIAGNOSTIC_FLAGS: frozenset[str] = frozenset({"SCANNER_ERROR", "HIDDEN_TEXT_CHECK_UNAVAILABLE"})
 
 DEFAULT_ONNX_MODEL_DIR = "models/deberta-v3-base-prompt-injection-v2-onnx"
 MAX_MODEL_TOKENS = 512
@@ -281,6 +284,40 @@ def _is_near_white(color: Any) -> bool:
     return False
 
 
+def _dark_rects_for_page(page: Any) -> list[tuple[float, float, float, float]]:
+    """Collect bounding boxes of non-white filled rectangles (e.g. dark headers/badges)."""
+    rects: list[tuple[float, float, float, float]] = []
+    for rect in getattr(page, "rects", None) or []:
+        fill = rect.get("non_stroking_color")
+        if not rect.get("fill", False) or fill is None or _is_near_white(fill):
+            continue
+        try:
+            rects.append(
+                (
+                    float(rect.get("x0", 0.0)),
+                    float(rect.get("top", 0.0)),
+                    float(rect.get("x1", 0.0)),
+                    float(rect.get("bottom", 0.0)),
+                )
+            )
+        except (TypeError, ValueError):
+            continue
+    return rects
+
+
+def _char_overlaps_rect(
+    cx0: float,
+    ctop: float,
+    cx1: float,
+    cbottom: float,
+    rects: list[tuple[float, float, float, float]],
+) -> bool:
+    """Return True if a character box center lies inside any non-white filled rectangle."""
+    mid_x = (cx0 + cx1) / 2.0
+    mid_y = (ctop + cbottom) / 2.0
+    return any(rx0 <= mid_x <= rx1 and rtop <= mid_y <= rbottom for rx0, rtop, rx1, rbottom in rects)
+
+
 def detect_hidden_pdf_text(data: bytes) -> tuple[str, list[str]]:
     """Inspect a PDF with pdfplumber for hidden text tricks and return (text, flags)."""
     import pdfplumber
@@ -298,21 +335,29 @@ def detect_hidden_pdf_text(data: bytes) -> tuple[str, list[str]]:
         for page in pdf.pages:
             bbox = page.bbox or (0.0, 0.0, float(page.width), float(page.height))
             px0, ptop, px1, pbottom = bbox
+            dark_rects = _dark_rects_for_page(page)
             chars = getattr(page, "chars", None) or []
             for ch in chars:
                 txt = str(ch.get("text", ""))
                 if not txt.strip():
                     continue
-                if _is_near_white(ch.get("non_stroking_color")):
-                    _add_flag("HIDDEN_WHITE_TEXT")
-                size = ch.get("size")
-                if size is not None and float(size) < 2.0:
-                    _add_flag("TINY_FONT")
                 cx0 = float(ch.get("x0", 0.0))
                 cx1 = float(ch.get("x1", 0.0))
                 ctop = float(ch.get("top", 0.0))
                 cbottom = float(ch.get("bottom", 0.0))
-                if cx1 < px0 or cx0 > px1 or cbottom < ptop or ctop > pbottom:
+                if _is_near_white(ch.get("non_stroking_color")):
+                    # White text drawn on a dark/colored banner is normal visible styling.
+                    if not _char_overlaps_rect(cx0, ctop, cx1, cbottom, dark_rects):
+                        _add_flag("HIDDEN_WHITE_TEXT")
+                size = ch.get("size")
+                if size is not None and float(size) < 2.0:
+                    _add_flag("TINY_FONT")
+                if (
+                    cx1 < px0 - OFFPAGE_TOLERANCE_PT
+                    or cx0 > px1 + OFFPAGE_TOLERANCE_PT
+                    or cbottom < ptop - OFFPAGE_TOLERANCE_PT
+                    or ctop > pbottom + OFFPAGE_TOLERANCE_PT
+                ):
                     _add_flag("OFFPAGE_TEXT")
                 render_mode = ch.get("rendering_mode")
                 if render_mode is None:
@@ -403,7 +448,15 @@ def _extract_document_text_and_flags(data: bytes, filename: str) -> tuple[str, l
     if ext == ".pdf":
         if not data.startswith(ingest.PDF_MAGIC):
             raise ValueError("Invalid PDF file: missing %PDF header.")
-        return detect_hidden_pdf_text(data)
+        try:
+            return detect_hidden_pdf_text(data)
+        except ImportError:
+            logger.warning(
+                "pdfplumber is not installed; falling back to pypdf text extraction "
+                "(visual hidden-text inspection unavailable)."
+            )
+            text = ingest.extract_text(data, filename)
+            return text, ["HIDDEN_TEXT_CHECK_UNAVAILABLE"]
     text = ingest.extract_text(data, filename)
     return text, []
 
@@ -499,8 +552,10 @@ def scan_document(
         if best_model_score is not None:
             final_score = max(final_score, best_model_score)
 
-        # Hidden-text flags raise the score, but do NOT quarantine alone.
-        if hidden_flags and final_score < INJECTION_THRESHOLD:
+        # Hidden-text attack flags raise the score, but do NOT quarantine alone.
+        # Diagnostic/capability flags (e.g. missing pdfplumber) are NOT evidence of an attack.
+        attack_hidden_flags = [f for f in hidden_flags if f not in _DIAGNOSTIC_FLAGS]
+        if attack_hidden_flags and final_score < INJECTION_THRESHOLD:
             boosted = max(final_score + HIDDEN_TEXT_SCORE_BOOST, HIDDEN_TEXT_MIN_SCORE)
             final_score = min(boosted, INJECTION_THRESHOLD - 0.01)
 
@@ -515,8 +570,10 @@ def scan_document(
             reasons.append("model skipped (heuristic threshold reached)")
         elif best_model_score is not None:
             reasons.append(f"onnx model score {best_model_score:.2f}")
-        if hidden_flags:
-            reasons.append("hidden text flags: " + ", ".join(hidden_flags))
+        if attack_hidden_flags:
+            reasons.append("hidden text flags: " + ", ".join(attack_hidden_flags))
+        if "HIDDEN_TEXT_CHECK_UNAVAILABLE" in hidden_flags:
+            reasons.append("visual hidden-text check unavailable (pdfplumber not installed; scanned with pypdf)")
         reason = "; ".join(reasons) if reasons else "no prompt-injection indicators detected"
 
         total_ms = round((time.perf_counter() - t0) * 1000.0, 3)
